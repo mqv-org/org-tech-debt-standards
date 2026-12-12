@@ -1,0 +1,234 @@
+version: "1.0"
+scope: organization
+enforcement:
+  allow_repo_override: false
+  merge_strategy: strict_union
+  allowed_categories:
+    - design_and_soft_code
+    - documentation_and_knowledge
+    - test_quality_and_edge_cases
+    - observability_and_diagnostics
+
+evaluation_defaults:
+  min_severity_to_create_jira: medium
+  max_findings_per_pr: 10
+  max_findings_per_audit_batch: 25
+  global_exclusions:
+    - "**/node_modules/**"
+    - "**/vendor/**"
+    - "**/dist/**"
+    - "**/build/**"
+    - "**/.git/**"
+    - "**/*.min.*"
+    - "**/migrations/**"
+    - "**/generated/**"
+
+rules:
+  # ==========================================================
+  # 1. DISEÑO Y CÓDIGO BLANDO
+  # ==========================================================
+  - id: ORG-DES-001
+    category: design_and_soft_code
+    title: God Class o módulo con exceso de responsabilidades
+    severity: high
+    mandatory: true
+    description: >
+      Detectar clases, servicios o módulos que concentran múltiples responsabilidades
+      no cohesivas, alto acoplamiento o excesivas dependencias en un mismo archivo.
+    detection_criteria:
+      - Clase o archivo con múltiples dominios de negocio mezclados.
+      - Más de 7 dependencias inyectadas o exceso de métodos públicos no relacionados.
+    remediation_hint: >
+      Dividir en servicios o componentes cohesivos siguiendo responsabilidad única (SRP).
+    estimated_complexity_default: high
+
+  - id: ORG-DES-002
+    category: design_and_soft_code
+    title: Lógica de negocio en controladores o capa de transporte
+    severity: high
+    mandatory: true
+    description: >
+      Los controladores HTTP, handlers de eventos o resolvers deben limitarse a
+      validación de entrada, invocación de casos de uso y mapeo de respuesta.
+    detection_criteria:
+      - Reglas de negocio, cálculos complejos, orquestación de múltiples repositorios
+        o acceso directo a base de datos dentro de controladores/handlers.
+    remediation_hint: >
+      Extraer la lógica hacia un servicio de aplicación o caso de uso dedicado.
+    estimated_complexity_default: medium
+
+  - id: ORG-DES-003
+    category: design_and_soft_code
+    title: Sobreingeniería y abstracciones innecesarias
+    severity: medium
+    mandatory: true
+    description: >
+      Identificar jerarquías, interfaces, patrones o capas de indirección que no aportan
+      extensibilidad real ni claridad y dificultan el mantenimiento.
+    detection_criteria:
+      - Interfaces con una única implementación sin necesidad de desacoplamiento real.
+      - Fábricas, adaptadores o wrappers triviales que solo delegan llamadas sin lógica.
+    remediation_hint: >
+      Simplificar la estructura eliminando capas intermedias sin valor funcional.
+    estimated_complexity_default: medium
+
+  - id: ORG-DES-004
+    category: design_and_soft_code
+    title: Nombres confusos o engañosos
+    severity: low
+    mandatory: true
+    description: >
+      Variables, funciones, clases o parámetros cuyo nombre no refleja su intención
+      real, usa abreviaturas opacas o contradice lo que hace el código.
+    detection_criteria:
+      - Nombres genéricos como data, info, temp, manager, helper, processData sin contexto.
+      - Funciones cuyo nombre indica lectura/consulta pero producen efectos secundarios.
+    remediation_hint: >
+      Renombrar símbolos usando vocabulario explícito del dominio y acorde a su efecto.
+    estimated_complexity_default: low
+
+  # ==========================================================
+  # 2. DOCUMENTACIÓN Y CONOCIMIENTO
+  # ==========================================================
+  - id: ORG-DOC-001
+    category: documentation_and_knowledge
+    title: README obsoleto respecto a configuración, comandos o arquitectura
+    severity: medium
+    mandatory: true
+    description: >
+      El README del repositorio o módulo no coincide con los scripts reales,
+      variables de entorno requeridas, versiones o flujo de ejecución actual.
+    detection_criteria:
+      - Variables de entorno usadas en código o config que faltan o sobran en el README.
+      - Comandos de instalación, test o despliegue documentados que ya no existen.
+    remediation_hint: >
+      Actualizar el README para reflejar fielmente los comandos y variables vigentes.
+    estimated_complexity_default: low
+
+  - id: ORG-DOC-002
+    category: documentation_and_knowledge
+    title: Comentarios que contradicen el comportamiento del código
+    severity: medium
+    mandatory: true
+    description: >
+      Comentarios o docstrings desactualizados que describen reglas, retornos o
+      excepciones distintas a lo que realmente ejecuta el bloque de código.
+    detection_criteria:
+      - Docstring o comentario inline que afirma un comportamiento opuesto o obsoleto
+        respecto a la implementación actual.
+    remediation_hint: >
+      Corregir el comentario para alinearlo con el código o eliminarlo si es redundante.
+    estimated_complexity_default: low
+
+  - id: ORG-DOC-003
+    category: documentation_and_knowledge
+    title: Especificación OpenAPI / Swagger desactualizada
+    severity: high
+    mandatory: true
+    description: >
+      Los endpoints, parámetros, esquemas DTO o códigos de respuesta definidos en
+      Swagger/OpenAPI difieren de los controladores y modelos reales.
+    detection_criteria:
+      - Rutas, métodos HTTP, campos obligatorios o códigos de estado modificados en código
+        sin su correspondiente actualización en el contrato OpenAPI/Swagger.
+    remediation_hint: >
+      Sincronizar los esquemas, rutas y respuestas del contrato OpenAPI con el código.
+    estimated_complexity_default: low
+
+  # ==========================================================
+  # 3. CALIDAD DE TESTS Y CASOS BORDE
+  # ==========================================================
+  - id: ORG-TST-001
+    category: test_quality_and_edge_cases
+    title: Aserciones débiles o ausencia de verificación real
+    severity: high
+    mandatory: true
+    description: >
+      Pruebas automatizadas que ejecutan código sin validar resultados relevantes
+      o utilizan aserciones demasiado genéricas que no detectan regresiones.
+    detection_criteria:
+      - Tests sin assertions o que solo verifican que no se lanzó excepción o que el
+        resultado no es nulo, ignorando valores o efectos de negocio clave.
+    remediation_hint: >
+      Agregar aserciones específicas sobre el estado resultante, valores devueltos y
+      efectos esperados.
+    estimated_complexity_default: low
+
+  - id: ORG-TST-002
+    category: test_quality_and_edge_cases
+    title: Abuso de mocks acoplados a la implementación interna
+    severity: medium
+    mandatory: true
+    description: >
+      Tests que simulan exceso de colaboradores internos o verifican detalles privados
+      de invocación en lugar de comprobar comportamiento observable.
+    detection_criteria:
+      - Múltiples mocks encadenados o mocking de objetos de valor/entidades simples.
+      - Uso excesivo de verificaciones de orden/cantidad de llamadas internas frágiles.
+    remediation_hint: >
+      Limitar los mocks a fronteras externas y probar contratos observables del módulo.
+    estimated_complexity_default: medium
+
+  - id: ORG-TST-003
+    category: test_quality_and_edge_cases
+    title: Escenarios límite de negocio sin probar
+    severity: high
+    mandatory: true
+    description: >
+      Flujos críticos o reglas de negocio que solo cubren el camino feliz y omiten
+      valores límite, entradas vacías, errores de dominio o estados borde.
+    detection_criteria:
+      - Condicionales de negocio, validaciones de rango, listas vacías, nulos o errores
+        de negocio sin casos de prueba asociados.
+    remediation_hint: >
+      Incorporar casos de prueba unitarios o de integración para cada condición límite.
+    estimated_complexity_default: low
+
+  # ==========================================================
+  # 4. OBSERVABILIDAD Y DIAGNÓSTICO
+  # ==========================================================
+  - id: ORG-OBS-001
+    category: observability_and_diagnostics
+    title: Bloques catch vacíos o excepciones silenciadas
+    severity: high
+    mandatory: true
+    description: >
+      Captura de excepciones sin registro, sin propagación controlada ni manejo
+      explícito, ocultando fallos en producción.
+    detection_criteria:
+      - Bloques catch vacíos, con solo un comentario, o que devuelven valores por defecto
+        sin loguear ni propagar contexto del error.
+    remediation_hint: >
+      Registrar el error con contexto suficiente o propagar una excepción de dominio
+      manejada adecuadamente.
+    estimated_complexity_default: low
+
+  - id: ORG-OBS-002
+    category: observability_and_diagnostics
+    title: Logs sin contexto operativo ni ID de correlación
+    severity: medium
+    mandatory: true
+    description: >
+      Registros de error o eventos relevantes que carecen de identificadores de
+      trazabilidad (correlationId, traceId, requestId) o datos clave de diagnóstico.
+    detection_criteria:
+      - Mensajes de log genéricos ("Error procesando solicitud") sin identificadores de
+        correlación ni atributos estructurados de la operación.
+    remediation_hint: >
+      Incluir campos estructurados de contexto e ID de correlación en los logs.
+    estimated_complexity_default: low
+
+  - id: ORG-OBS-003
+    category: observability_and_diagnostics
+    title: Exposición de datos sensibles en logs o trazas
+    severity: critical
+    mandatory: true
+    description: >
+      Registro directo o serialización completa de credenciales, tokens, contraseñas,
+      documentos de identidad o datos personales sensibles en logs o mensajes de error.
+    detection_criteria:
+      - Impresión de headers Authorization, tokens, passwords, secretos o payloads
+        completos con PII sin enmascaramiento.
+    remediation_hint: >
+      Sanitizar y enmascarar campos sensibles antes de emitir cualquier log o traza.
+    estimated_complexity_default: low
