@@ -1,3 +1,4 @@
+import fnmatch
 import hashlib
 import json
 import os
@@ -15,6 +16,13 @@ ALLOWED_DEFAULT_CATEGORIES = {
     "observability_and_diagnostics",
 }
 
+SEVERITY_RANK = {
+    "low": 1,
+    "medium": 2,
+    "high": 3,
+    "critical": 4,
+}
+
 
 def load_yaml_file(path_str: str | None, required: bool = False) -> dict[str, Any] | None:
     if not path_str:
@@ -30,16 +38,40 @@ def load_yaml_file(path_str: str | None, required: bool = False) -> dict[str, An
         return yaml.safe_load(f) or {}
 
 
-def load_merged_rules(org_rules: dict[str, Any], repo_rules: dict[str, Any] | None) -> list[dict[str, Any]]:
-    configured_categories = set(org_rules.get("allowed_categories") or [])
+def get_evaluation_config(org_rules: dict[str, Any], repo_rules: dict[str, Any] | None) -> dict[str, Any]:
+    defaults = org_rules.get("evaluation_defaults") or {}
+    enforcement = org_rules.get("enforcement") or {}
+
+    configured_categories = set(enforcement.get("allowed_categories") or [])
     allowed_categories = (configured_categories & ALLOWED_DEFAULT_CATEGORIES) or ALLOWED_DEFAULT_CATEGORIES
+
+    min_sev = str(defaults.get("min_severity_to_create_jira") or "medium").strip().lower()
+    if min_sev not in SEVERITY_RANK:
+        min_sev = "medium"
+
+    return {
+        "allowed_categories": allowed_categories,
+        "allow_repo_override": bool(enforcement.get("allow_repo_override", False)),
+        "merge_strategy": str(enforcement.get("merge_strategy") or "strict_union").strip(),
+        "min_severity_to_create_jira": min_sev,
+        "max_findings_per_pr": int(defaults.get("max_findings_per_pr") or 10),
+        "max_findings_per_audit_batch": int(defaults.get("max_findings_per_audit_batch") or 25),
+        "global_exclusions": [str(p).strip() for p in (defaults.get("global_exclusions") or []) if str(p).strip()],
+        "repo_context": (repo_rules or {}).get("repo_context") or {},
+    }
+
+
+def load_merged_rules(org_rules: dict[str, Any], repo_rules: dict[str, Any] | None) -> list[dict[str, Any]]:
+    cfg = get_evaluation_config(org_rules, repo_rules)
+    allowed_categories: set[str] = cfg["allowed_categories"]
+    allow_override: bool = cfg["allow_repo_override"]
 
     merged_by_id: dict[str, dict[str, Any]] = {}
 
-    # 1. Reglas generales de la organización (inmutables y obligatorias)
-    for rule in org_rules.get("rules", []):
-        rule_id = (rule.get("id") or "").strip()
-        category = (rule.get("category") or "").strip()
+    # 1. Reglas generales de la organización (siempre obligatorias y sin sobrescritura por defecto)
+    for rule in org_rules.get("rules") or []:
+        rule_id = str(rule.get("id") or "").strip()
+        category = str(rule.get("category") or "").strip()
         if not rule_id or category not in allowed_categories:
             continue
         merged_by_id[rule_id] = {
@@ -47,27 +79,41 @@ def load_merged_rules(org_rules: dict[str, Any], repo_rules: dict[str, Any] | No
             "id": rule_id,
             "category": category,
             "origin": "organization",
-            "enforced": True,
+            "mandatory": True,
         }
 
-    # 2. Reglas específicas del repositorio (estrictamente aditivas; nunca sobrescriben las globales)
-    if repo_rules:
-        for rule in repo_rules.get("additional_rules", []):
-            rule_id = (rule.get("id") or "").strip()
-            category = (rule.get("category") or "").strip()
+    # 2. Reglas adicionales del repositorio ("extra_rules" en additive_only / strict_union)
+    repo_merge_behavior = str((repo_rules or {}).get("merge_behavior") or "additive_only").strip()
+    if repo_rules and repo_merge_behavior in {"additive_only", "strict_union"}:
+        for rule in repo_rules.get("extra_rules") or []:
+            rule_id = str(rule.get("id") or "").strip()
+            category = str(rule.get("category") or "").strip()
             if not rule_id or category not in allowed_categories:
                 continue
-            if rule_id in merged_by_id or rule_id.startswith("ORG-"):
+            if rule_id.startswith("ORG-") or (rule_id in merged_by_id and not allow_override):
                 continue
             merged_by_id[rule_id] = {
                 **rule,
                 "id": rule_id,
                 "category": category,
                 "origin": "repository",
-                "enforced": True,
+                "mandatory": bool(rule.get("mandatory", False)),
             }
 
     return list(merged_by_id.values())
+
+
+def is_excluded_path(file_path: str, exclusions: list[str]) -> bool:
+    normalized = file_path.lstrip("./").replace("\\", "/")
+    if not normalized:
+        return False
+    for pattern in exclusions:
+        pat = pattern.lstrip("./").replace("\\", "/")
+        if fnmatch.fnmatch(normalized, pat):
+            return True
+        if pat.startswith("**/") and fnmatch.fnmatch(normalized, pat[3:]):
+            return True
+    return False
 
 
 def read_target_content(content_file: str | None) -> str:
@@ -85,6 +131,7 @@ def read_target_content(content_file: str | None) -> str:
 
 def analyze_with_llm(
     rules: list[dict[str, Any]],
+    repo_context: dict[str, Any],
     context_text: str,
     repo_name: str,
     branch_name: str,
@@ -99,7 +146,8 @@ def analyze_with_llm(
 
     system_prompt = (
         "Eres un agente IA especializado en detección de deuda técnica. "
-        "Analiza el código o diff entregado usando ÚNICAMENTE las reglas provistas. "
+        "Analiza el código o diff entregado usando ÚNICAMENTE las reglas y criterios provistos. "
+        "Respeta el contexto técnico del repositorio (lenguaje, versión, build tool, convenciones). "
         "No inventes reglas ni categorías fuera de las permitidas. "
         "Devuelve SIEMPRE un JSON válido con el esquema: "
         '{"findings": [{"rule_id": "...", "category": "...", "title": "...", '
@@ -112,6 +160,7 @@ def analyze_with_llm(
     user_payload = {
         "repository": repo_name,
         "branch": branch_name,
+        "repo_context": repo_context,
         "rules": rules,
         "changes_or_code": context_text,
     }
@@ -137,17 +186,20 @@ def analyze_with_llm(
 
     raw_content = data["choices"][0]["message"]["content"]
     parsed = json.loads(raw_content)
-    findings = parsed.get("findings", [])
+    findings = parsed.get("findings") or []
 
     valid_rule_ids = {r["id"] for r in rules}
     valid_categories = {r["category"] for r in rules}
 
     validated: list[dict[str, Any]] = []
     for item in findings:
-        rule_id = item.get("rule_id")
-        category = item.get("category")
+        rule_id = str(item.get("rule_id") or "").strip()
+        category = str(item.get("category") or "").strip()
         if rule_id in valid_rule_ids and category in valid_categories:
-            validated.append(item)
+            sev = str(item.get("severity") or "medium").strip().lower()
+            if sev not in SEVERITY_RANK:
+                sev = "medium"
+            validated.append({**item, "rule_id": rule_id, "category": category, "severity": sev})
     return validated
 
 
@@ -156,7 +208,7 @@ def compute_fingerprint(repo_name: str, finding: dict[str, Any]) -> str:
         repo_name,
         str(finding.get("rule_id", "")),
         str(finding.get("category", "")),
-        str(finding.get("file_path", "")),
+        str(finding.get("file_path", "")).lstrip("./"),
         str(finding.get("line_start", "")),
         str(finding.get("title", "")).strip().lower(),
     ])
@@ -171,13 +223,11 @@ def should_create_jira_ticket(
     review_state: str,
     pr_merged: bool,
 ) -> tuple[bool, str]:
-    # 1. Scan programado en rama definitiva (main, master u otra especificada)
     if event_name == "schedule":
         if target_branch in main_branches:
             return True, f"Scan programado en rama definitiva '{target_branch}'."
         return False, f"Scan programado en rama '{target_branch}' no configurada como definitiva."
 
-    # 2. PR hacia rama de integración (develop u otra especificada): NO crea ticket Jira en este momento
     if event_name == "pull_request" and target_branch in integration_branches and not pr_merged:
         return (
             False,
@@ -185,7 +235,6 @@ def should_create_jira_ticket(
             f"si se aprueba/mergea sin resolver, quedará cubierto al avanzar a rama definitiva.",
         )
 
-    # 3. PR aprobado o mergeado hacia rama principal (main, master u otra especificada): SÍ crea ticket Jira
     if target_branch in main_branches:
         if event_name == "pull_request_review" and review_state.lower() == "approved":
             return True, f"PR aprobado hacia rama principal '{target_branch}'."
@@ -193,6 +242,12 @@ def should_create_jira_ticket(
             return True, f"PR mergeado hacia rama principal '{target_branch}'."
 
     return False, f"Evento '{event_name}' en rama '{target_branch}' no cumple criterio de creación en Jira."
+
+
+def meets_min_severity(finding_severity: str, min_severity: str) -> bool:
+    f_rank = SEVERITY_RANK.get(finding_severity.lower(), 1)
+    m_rank = SEVERITY_RANK.get(min_severity.lower(), 2)
+    return f_rank >= m_rank
 
 
 def jira_issue_exists(
@@ -296,9 +351,11 @@ def create_jira_ticket(
 
 
 def main() -> int:
-    org_rules_data = load_yaml_file(os.getenv("ORG_RULES_FILE"), required=True)
+    org_rules_data = load_yaml_file(os.getenv("ORG_RULES_FILE"), required=True) or {}
     repo_rules_data = load_yaml_file(os.getenv("REPO_RULES_FILE"), required=False)
-    merged_rules = load_merged_rules(org_rules_data or {}, repo_rules_data)
+
+    cfg = get_evaluation_config(org_rules_data, repo_rules_data)
+    merged_rules = load_merged_rules(org_rules_data, repo_rules_data)
 
     repo_name = os.getenv("REPO_NAME", "unknown/repo")
     target_branch = os.getenv("TARGET_BRANCH", "main")
@@ -314,7 +371,21 @@ def main() -> int:
     }
 
     content_text = read_target_content(os.getenv("TARGET_CONTENT_FILE"))
-    findings = analyze_with_llm(merged_rules, content_text, repo_name, target_branch)
+    raw_findings = analyze_with_llm(
+        rules=merged_rules,
+        repo_context=cfg["repo_context"],
+        context_text=content_text,
+        repo_name=repo_name,
+        branch_name=target_branch,
+    )
+
+    filtered_findings = [
+        f for f in raw_findings
+        if not is_excluded_path(str(f.get("file_path") or ""), cfg["global_exclusions"])
+    ]
+
+    max_cap = cfg["max_findings_per_pr"] if event_name.startswith("pull_request") else cfg["max_findings_per_audit_batch"]
+    capped_findings = filtered_findings[:max_cap]
 
     create_ticket, reason = should_create_jira_ticket(
         event_name=event_name,
@@ -336,13 +407,15 @@ def main() -> int:
     enriched_findings: list[dict[str, Any]] = []
     created_keys: list[str] = []
 
-    for finding in findings:
+    for finding in capped_findings:
         fp = compute_fingerprint(repo_name, finding)
         jira_key = None
         jira_action = "skipped_policy"
 
         if create_ticket:
-            if dry_run or not (jira_base_url and jira_email and jira_token and jira_project):
+            if not meets_min_severity(str(finding.get("severity") or "low"), cfg["min_severity_to_create_jira"]):
+                jira_action = f"below_min_severity_{cfg['min_severity_to_create_jira']}"
+            elif dry_run or not (jira_base_url and jira_email and jira_token and jira_project):
                 jira_action = "would_create_dry_run_or_missing_jira_config"
             elif jira_issue_exists(jira_base_url, jira_email, jira_token, jira_project, fp):
                 jira_action = "duplicate_open_issue"
@@ -374,6 +447,7 @@ def main() -> int:
         "branch": target_branch,
         "event": event_name,
         "policy_decision": {"create_ticket": create_ticket, "reason": reason},
+        "total_raw_findings": len(raw_findings),
         "total_findings": len(enriched_findings),
         "created_jira_tickets": created_keys,
         "findings": enriched_findings,
