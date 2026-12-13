@@ -1,0 +1,392 @@
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+import requests
+import yaml
+
+ALLOWED_DEFAULT_CATEGORIES = {
+    "design_and_soft_code",
+    "documentation_and_knowledge",
+    "test_quality_and_edge_cases",
+    "observability_and_diagnostics",
+}
+
+
+def load_yaml_file(path_str: str | None, required: bool = False) -> dict[str, Any] | None:
+    if not path_str:
+        if required:
+            raise ValueError("Ruta de archivo YAML requerida no proporcionada.")
+        return None
+    path = Path(path_str)
+    if not path.exists():
+        if required:
+            raise FileNotFoundError(f"No se encontró el archivo requerido: {path}")
+        return None
+    with path.open("r", encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
+
+
+def load_merged_rules(org_rules: dict[str, Any], repo_rules: dict[str, Any] | None) -> list[dict[str, Any]]:
+    configured_categories = set(org_rules.get("allowed_categories") or [])
+    allowed_categories = (configured_categories & ALLOWED_DEFAULT_CATEGORIES) or ALLOWED_DEFAULT_CATEGORIES
+
+    merged_by_id: dict[str, dict[str, Any]] = {}
+
+    # 1. Reglas generales de la organización (inmutables y obligatorias)
+    for rule in org_rules.get("rules", []):
+        rule_id = (rule.get("id") or "").strip()
+        category = (rule.get("category") or "").strip()
+        if not rule_id or category not in allowed_categories:
+            continue
+        merged_by_id[rule_id] = {
+            **rule,
+            "id": rule_id,
+            "category": category,
+            "origin": "organization",
+            "enforced": True,
+        }
+
+    # 2. Reglas específicas del repositorio (estrictamente aditivas; nunca sobrescriben las globales)
+    if repo_rules:
+        for rule in repo_rules.get("additional_rules", []):
+            rule_id = (rule.get("id") or "").strip()
+            category = (rule.get("category") or "").strip()
+            if not rule_id or category not in allowed_categories:
+                continue
+            if rule_id in merged_by_id or rule_id.startswith("ORG-"):
+                continue
+            merged_by_id[rule_id] = {
+                **rule,
+                "id": rule_id,
+                "category": category,
+                "origin": "repository",
+                "enforced": True,
+            }
+
+    return list(merged_by_id.values())
+
+
+def read_target_content(content_file: str | None) -> str:
+    if not content_file:
+        raise ValueError("Debes indicar TARGET_CONTENT_FILE con el diff o contexto a analizar.")
+    path = Path(content_file)
+    if not path.exists():
+        raise FileNotFoundError(f"No existe el archivo de contenido objetivo: {path}")
+    content = path.read_text(encoding="utf-8", errors="replace")
+    max_chars = int(os.getenv("MAX_CONTENT_CHARS", "45000"))
+    if len(content) > max_chars:
+        content = content[:max_chars] + "\n\n[... CONTENIDO TRUNCADO POR LÍMITE DE CONTEXTO ...]"
+    return content
+
+
+def analyze_with_llm(
+    rules: list[dict[str, Any]],
+    context_text: str,
+    repo_name: str,
+    branch_name: str,
+) -> list[dict[str, Any]]:
+    api_key = (os.getenv("LLM_API_KEY") or os.getenv("GROQ_API_KEY") or "").strip()
+    if not api_key:
+        raise RuntimeError("Falta LLM_API_KEY o GROQ_API_KEY en el entorno.")
+
+    base_url = os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
+    model = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
+    endpoint = f"{base_url}/chat/completions"
+
+    system_prompt = (
+        "Eres un agente IA especializado en detección de deuda técnica. "
+        "Analiza el código o diff entregado usando ÚNICAMENTE las reglas provistas. "
+        "No inventes reglas ni categorías fuera de las permitidas. "
+        "Devuelve SIEMPRE un JSON válido con el esquema: "
+        '{"findings": [{"rule_id": "...", "category": "...", "title": "...", '
+        '"severity": "low|medium|high|critical", "file_path": "...", '
+        '"line_start": 1, "line_end": 1, "code_snippet": "...", '
+        '"evidence": "...", "impact": "...", "suggested_fix": "...", '
+        '"acceptance_criteria": ["..."]}]}'
+    )
+
+    user_payload = {
+        "repository": repo_name,
+        "branch": branch_name,
+        "rules": rules,
+        "changes_or_code": context_text,
+    }
+
+    payload = {
+        "model": model,
+        "temperature": 0.1,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
+        ],
+    }
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+
+    resp = requests.post(endpoint, headers=headers, json=payload, timeout=90)
+    resp.raise_for_status()
+    data = resp.json()
+
+    raw_content = data["choices"][0]["message"]["content"]
+    parsed = json.loads(raw_content)
+    findings = parsed.get("findings", [])
+
+    valid_rule_ids = {r["id"] for r in rules}
+    valid_categories = {r["category"] for r in rules}
+
+    validated: list[dict[str, Any]] = []
+    for item in findings:
+        rule_id = item.get("rule_id")
+        category = item.get("category")
+        if rule_id in valid_rule_ids and category in valid_categories:
+            validated.append(item)
+    return validated
+
+
+def compute_fingerprint(repo_name: str, finding: dict[str, Any]) -> str:
+    raw = "|".join([
+        repo_name,
+        str(finding.get("rule_id", "")),
+        str(finding.get("category", "")),
+        str(finding.get("file_path", "")),
+        str(finding.get("line_start", "")),
+        str(finding.get("title", "")).strip().lower(),
+    ])
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def should_create_jira_ticket(
+    event_name: str,
+    target_branch: str,
+    main_branches: set[str],
+    integration_branches: set[str],
+    review_state: str,
+    pr_merged: bool,
+) -> tuple[bool, str]:
+    # 1. Scan programado en rama definitiva (main, master u otra especificada)
+    if event_name == "schedule":
+        if target_branch in main_branches:
+            return True, f"Scan programado en rama definitiva '{target_branch}'."
+        return False, f"Scan programado en rama '{target_branch}' no configurada como definitiva."
+
+    # 2. PR hacia rama de integración (develop u otra especificada): NO crea ticket Jira en este momento
+    if event_name == "pull_request" and target_branch in integration_branches and not pr_merged:
+        return (
+            False,
+            f"PR hacia rama de integración '{target_branch}': no se crea ticket Jira ahora; "
+            f"si se aprueba/mergea sin resolver, quedará cubierto al avanzar a rama definitiva.",
+        )
+
+    # 3. PR aprobado o mergeado hacia rama principal (main, master u otra especificada): SÍ crea ticket Jira
+    if target_branch in main_branches:
+        if event_name == "pull_request_review" and review_state.lower() == "approved":
+            return True, f"PR aprobado hacia rama principal '{target_branch}'."
+        if event_name == "pull_request" and pr_merged:
+            return True, f"PR mergeado hacia rama principal '{target_branch}'."
+
+    return False, f"Evento '{event_name}' en rama '{target_branch}' no cumple criterio de creación en Jira."
+
+
+def jira_issue_exists(
+    jira_base_url: str,
+    email: str,
+    api_token: str,
+    project_key: str,
+    fingerprint: str,
+) -> bool:
+    jql = f'project = "{project_key}" AND statusCategory != Done AND text ~ "{fingerprint}"'
+    params = {"jql": jql, "maxResults": 1, "fields": "key"}
+
+    for path in ("/rest/api/3/search/jql", "/rest/api/3/search"):
+        url = f"{jira_base_url.rstrip('/')}{path}"
+        resp = requests.get(url, params=params, auth=(email, api_token), timeout=30)
+        if resp.status_code == 404:
+            continue
+        resp.raise_for_status()
+        return len(resp.json().get("issues", [])) > 0
+
+    return False
+
+
+def build_adf_description(
+    repo_name: str,
+    branch_name: str,
+    finding: dict[str, Any],
+    fingerprint: str,
+) -> dict[str, Any]:
+    criteria = finding.get("acceptance_criteria") or [
+        "Corregir la deuda técnica descrita manteniendo la funcionalidad esperada."
+    ]
+    criteria_lines = "\n".join(f"- {c}" for c in criteria)
+
+    details_text = (
+        f"Repositorio: {repo_name}\n"
+        f"Rama: {branch_name}\n"
+        f"Regla: {finding.get('rule_id')} | Categoría: {finding.get('category')}\n"
+        f"Severidad: {finding.get('severity')}\n"
+        f"Ubicación: {finding.get('file_path')} (líneas {finding.get('line_start')} - {finding.get('line_end')})\n"
+        f"Fingerprint: {fingerprint}\n\n"
+        f"=== Evidencia descubierta por el Agente IA ===\n"
+        f"{finding.get('evidence', '')}\n\n"
+        f"=== Fragmento / Contexto ===\n"
+        f"{finding.get('code_snippet', '')}\n\n"
+        f"=== Impacto ===\n"
+        f"{finding.get('impact', '')}\n\n"
+        f"=== Propuesta de corrección ===\n"
+        f"{finding.get('suggested_fix', '')}\n\n"
+        f"=== Criterios de aceptación ===\n"
+        f"{criteria_lines}\n\n"
+        f"=== Asignación y resolución ===\n"
+        f"- La asignación de este ticket la realiza siempre una persona (a GitHub Copilot o a una persona con acceso de escritura).\n"
+        f"- Quien lo resuelva debe considerar todo el detalle técnico registrado en este ticket."
+    )
+
+    return {
+        "type": "doc",
+        "version": 1,
+        "content": [
+            {
+                "type": "paragraph",
+                "content": [{"type": "text", "text": details_text}],
+            }
+        ],
+    }
+
+
+def create_jira_ticket(
+    jira_base_url: str,
+    email: str,
+    api_token: str,
+    project_key: str,
+    issue_type: str,
+    repo_name: str,
+    branch_name: str,
+    finding: dict[str, Any],
+    fingerprint: str,
+) -> str:
+    url = f"{jira_base_url.rstrip('/')}/rest/api/3/issue"
+    summary = f"[Deuda Técnica][{finding.get('rule_id')}] {finding.get('title')} ({finding.get('file_path')})"[:250]
+
+    payload = {
+        "fields": {
+            "project": {"key": project_key},
+            "summary": summary,
+            "issuetype": {"name": issue_type},
+            "description": build_adf_description(repo_name, branch_name, finding, fingerprint),
+            "labels": [
+                "tech-debt",
+                f"category-{finding.get('category', 'unknown')}",
+                f"severity-{finding.get('severity', 'medium')}",
+                "human-assignment-required",
+            ],
+        }
+    }
+
+    resp = requests.post(url, auth=(email, api_token), json=payload, timeout=30)
+    resp.raise_for_status()
+    return resp.json().get("key", "")
+
+
+def main() -> int:
+    org_rules_data = load_yaml_file(os.getenv("ORG_RULES_FILE"), required=True)
+    repo_rules_data = load_yaml_file(os.getenv("REPO_RULES_FILE"), required=False)
+    merged_rules = load_merged_rules(org_rules_data or {}, repo_rules_data)
+
+    repo_name = os.getenv("REPO_NAME", "unknown/repo")
+    target_branch = os.getenv("TARGET_BRANCH", "main")
+    event_name = os.getenv("GITHUB_EVENT_NAME_OVERRIDE") or os.getenv("GITHUB_EVENT_NAME", "schedule")
+    review_state = os.getenv("PR_REVIEW_STATE", "")
+    pr_merged = os.getenv("PR_MERGED", "false").lower() == "true"
+
+    main_branches = {
+        b.strip() for b in os.getenv("MAIN_BRANCHES", "main,master").split(",") if b.strip()
+    }
+    integration_branches = {
+        b.strip() for b in os.getenv("INTEGRATION_BRANCHES", "develop").split(",") if b.strip()
+    }
+
+    content_text = read_target_content(os.getenv("TARGET_CONTENT_FILE"))
+    findings = analyze_with_llm(merged_rules, content_text, repo_name, target_branch)
+
+    create_ticket, reason = should_create_jira_ticket(
+        event_name=event_name,
+        target_branch=target_branch,
+        main_branches=main_branches,
+        integration_branches=integration_branches,
+        review_state=review_state,
+        pr_merged=pr_merged,
+    )
+
+    jira_base_url = os.getenv("JIRA_BASE_URL", "").strip()
+    jira_email = os.getenv("JIRA_USER_EMAIL", "").strip()
+    jira_token = os.getenv("JIRA_API_TOKEN", "").strip()
+    jira_project = os.getenv("JIRA_PROJECT_KEY", "").strip()
+    jira_issue_type = os.getenv("JIRA_ISSUE_TYPE", "Task").strip()
+    dry_run = os.getenv("DRY_RUN", "false").lower() == "true"
+    output_report_path = os.getenv("OUTPUT_REPORT_FILE", "tech-debt-report.json")
+
+    enriched_findings: list[dict[str, Any]] = []
+    created_keys: list[str] = []
+
+    for finding in findings:
+        fp = compute_fingerprint(repo_name, finding)
+        jira_key = None
+        jira_action = "skipped_policy"
+
+        if create_ticket:
+            if dry_run or not (jira_base_url and jira_email and jira_token and jira_project):
+                jira_action = "would_create_dry_run_or_missing_jira_config"
+            elif jira_issue_exists(jira_base_url, jira_email, jira_token, jira_project, fp):
+                jira_action = "duplicate_open_issue"
+            else:
+                jira_key = create_jira_ticket(
+                    jira_base_url=jira_base_url,
+                    email=jira_email,
+                    api_token=jira_token,
+                    project_key=jira_project,
+                    issue_type=jira_issue_type,
+                    repo_name=repo_name,
+                    branch_name=target_branch,
+                    finding=finding,
+                    fingerprint=fp,
+                )
+                jira_action = "created"
+                if jira_key:
+                    created_keys.append(jira_key)
+
+        enriched_findings.append({
+            **finding,
+            "fingerprint": fp,
+            "jira_action": jira_action,
+            "jira_key": jira_key,
+        })
+
+    report = {
+        "repository": repo_name,
+        "branch": target_branch,
+        "event": event_name,
+        "policy_decision": {"create_ticket": create_ticket, "reason": reason},
+        "total_findings": len(enriched_findings),
+        "created_jira_tickets": created_keys,
+        "findings": enriched_findings,
+    }
+
+    Path(output_report_path).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(json.dumps(report, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        print(f"Error en detect_and_sync_jira.py: {exc}", file=sys.stderr)
+        sys.exit(1)
