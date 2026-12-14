@@ -8,6 +8,7 @@ from typing import Any
 
 import requests
 import yaml
+import re
 
 ALLOWED_DEFAULT_CATEGORIES = {
     "design_and_soft_code",
@@ -128,6 +129,47 @@ def read_target_content(content_file: str | None) -> str:
         content = content[:max_chars] + "\n\n[... CONTENIDO TRUNCADO POR LÍMITE DE CONTEXTO ...]"
     return content
 
+import re
+
+
+def filter_excluded_content(content: str, exclusions: list[str]) -> str:
+    if not content or not exclusions:
+        return content
+
+    # Caso 1: Diff unificado de Git (bloques iniciados por "diff --git a/... b/...")
+    if "\ndiff --git " in content or content.startswith("diff --git "):
+        parts = re.split(r"(?=^diff --git )", content, flags=re.MULTILINE)
+        kept_parts: list[str] = []
+        for part in parts:
+            if not part.strip():
+                continue
+            header_match = re.match(r"^diff --git a/(.+?) b/(.+?)$", part.splitlines()[0])
+            candidate_path = ""
+            if header_match:
+                b_path = header_match.group(2).strip()
+                a_path = header_match.group(1).strip()
+                candidate_path = b_path if b_path != "/dev/null" else a_path
+            if candidate_path and is_excluded_path(candidate_path, exclusions):
+                continue
+            kept_parts.append(part)
+        return "".join(kept_parts)
+
+    # Caso 2: Bloques delimitados por marcadores explícitos de archivo ("=== FILE: ruta ===")
+    section_pattern = re.compile(r"(?=^(?:===|---)\s*FILE:\s*.+?(?:\s*(?:===|---))?\s*$)", re.MULTILINE)
+    if section_pattern.search(content):
+        sections = section_pattern.split(content)
+        kept_sections: list[str] = []
+        for sec in sections:
+            if not sec.strip():
+                continue
+            first_line = sec.splitlines()[0]
+            file_match = re.match(r"^(?:===|---)\s*FILE:\s*(.+?)\s*(?:===|---)?$", first_line)
+            if file_match and is_excluded_path(file_match.group(1).strip(), exclusions):
+                continue
+            kept_sections.append(sec)
+        return "\n".join(kept_sections)
+
+    return content
 
 def analyze_with_llm(
     rules: list[dict[str, Any]],
@@ -370,7 +412,8 @@ def main() -> int:
         b.strip() for b in os.getenv("INTEGRATION_BRANCHES", "develop").split(",") if b.strip()
     }
 
-    content_text = read_target_content(os.getenv("TARGET_CONTENT_FILE"))
+    raw_content = read_target_content(os.getenv("TARGET_CONTENT_FILE"))
+    content_text = filter_excluded_content(raw_content, cfg["global_exclusions"])
     raw_findings = analyze_with_llm(
         rules=merged_rules,
         repo_context=cfg["repo_context"],
