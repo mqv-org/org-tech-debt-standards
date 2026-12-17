@@ -178,9 +178,9 @@ def analyze_with_llm(
     repo_name: str,
     branch_name: str,
 ) -> list[dict[str, Any]]:
-    api_key = (os.getenv("LLM_API_KEY") or os.getenv("GROQ_API_KEY") or "").strip()
+    api_key = os.getenv("LLM_API_KEY", "").strip()
     if not api_key:
-        raise RuntimeError("Falta LLM_API_KEY o GROQ_API_KEY en el entorno.")
+        raise RuntimeError("Falta LLM_API_KEY en el entorno.")
 
     base_url = os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
     model = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
