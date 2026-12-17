@@ -1,1 +1,114 @@
+name: Reusable - Tech Debt Scheduled Audit
 
+on:
+  workflow_call:
+    inputs:
+      target_branch:
+        required: true
+        type: string
+      dry_run:
+        required: false
+        type: string
+        default: ""
+      standards_repo:
+        required: false
+        type: string
+        default: ""
+      org_rules_path:
+        required: false
+        type: string
+        default: "org-standards/rules.yml"
+      repo_rules_path:
+        required: false
+        type: string
+        default: "target-repo/.github/tech-debt-rules.yml"
+    secrets:
+      GROQ_API_KEY:
+        required: true
+      JIRA_USER_EMAIL:
+        required: true
+      JIRA_API_TOKEN:
+        required: true
+      STANDARDS_READ_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  run-scheduled-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.target_branch }}
+          path: target-repo
+          fetch-depth: 2
+
+      - name: Checkout organization standards repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.standards_repo || format('{0}/org-tech-debt-standards', github.repository_owner) }}
+          token: ${{ secrets.STANDARDS_READ_TOKEN || github.token }}
+          path: org-standards
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: org-standards/scripts/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r org-standards/scripts/requirements.txt
+
+      - name: Prepare audit context
+        shell: bash
+        run: |
+          cd target-repo
+          if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            git diff HEAD~1 HEAD > ../audit-context.patch
+          fi
+          if [ ! -s ../audit-context.patch ]; then
+            : > ../audit-context.patch
+            find src -type f \( -name "*.java" -o -name "*.yml" -o -name "*.yaml" -o -name "*.md" \) 2>/dev/null | head -n 40 | while read -r file; do
+              echo "=== FILE: $file ===" >> ../audit-context.patch
+              cat "$file" >> ../audit-context.patch
+              echo "" >> ../audit-context.patch
+            done
+          fi
+
+      - name: Run scheduled scan and Jira sync
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL || 'https://api.groq.com/openai/v1' }}
+          LLM_MODEL: ${{ vars.LLM_MODEL || 'openai/gpt-oss-120b' }}
+
+          ORG_RULES_FILE: ${{ inputs.org_rules_path }}
+          REPO_RULES_FILE: ${{ inputs.repo_rules_path }}
+          TARGET_CONTENT_FILE: audit-context.patch
+          OUTPUT_REPORT_FILE: tech-debt-audit-report.json
+
+          REPO_NAME: ${{ github.repository }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          GITHUB_EVENT_NAME: "schedule"
+
+          MAIN_BRANCHES: ${{ vars.MAIN_BRANCHES || 'main,master' }}
+          INTEGRATION_BRANCHES: ${{ vars.INTEGRATION_BRANCHES || 'develop' }}
+
+          JIRA_BASE_URL: ${{ vars.JIRA_BASE_URL }}
+          JIRA_USER_EMAIL: ${{ secrets.JIRA_USER_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          JIRA_PROJECT_KEY: ${{ vars.JIRA_PROJECT_KEY }}
+          JIRA_ISSUE_TYPE: ${{ vars.JIRA_ISSUE_TYPE || 'Task' }}
+          DRY_RUN: ${{ inputs.dry_run || vars.DRY_RUN || 'false' }}
+        run: python org-standards/scripts/detect_and_sync_jira.py
+
+      - name: Upload audit report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tech-debt-report-${{ github.run_id }}
+          path: tech-debt-audit-report.json
+          if-no-files-found: ignore
