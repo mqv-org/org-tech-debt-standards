@@ -1,1 +1,147 @@
+name: Reusable - Tech Debt PR & Approval
 
+on:
+  workflow_call:
+    inputs:
+      event_name:
+        required: true
+        type: string
+      target_branch:
+        required: true
+        type: string
+      base_sha:
+        required: true
+        type: string
+      head_sha:
+        required: true
+        type: string
+      pr_number:
+        required: true
+        type: number
+      review_state:
+        required: false
+        type: string
+        default: ""
+      pr_merged:
+        required: false
+        type: boolean
+        default: false
+      standards_repo:
+        required: false
+        type: string
+        default: ""
+      org_rules_path:
+        required: false
+        type: string
+        default: "org-standards/rules.yml"
+      repo_rules_path:
+        required: false
+        type: string
+        default: "target-repo/.github/tech-debt-rules.yml"
+    secrets:
+      GROQ_API_KEY:
+        required: true
+      JIRA_USER_EMAIL:
+        required: true
+      JIRA_API_TOKEN:
+        required: true
+      STANDARDS_READ_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  run-pr-tech-debt:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target repository
+        uses: actions/checkout@v4
+        with:
+          path: target-repo
+          fetch-depth: 0
+
+      - name: Checkout organization standards repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.standards_repo || format('{0}/org-tech-debt-standards', github.repository_owner) }}
+          token: ${{ secrets.STANDARDS_READ_TOKEN || github.token }}
+          path: org-standards
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: org-standards/scripts/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r org-standards/scripts/requirements.txt
+
+      - name: Build PR diff
+        id: diff
+        shell: bash
+        working-directory: target-repo
+        run: |
+          git fetch origin "${{ inputs.base_sha }}" "${{ inputs.head_sha }}" --depth=1 || true
+          git diff "${{ inputs.base_sha }}" "${{ inputs.head_sha }}" > ../pr-changes.patch
+          echo "has_changes=$( [ -s ../pr-changes.patch ] && echo 'true' || echo 'false' )" >> "$GITHUB_OUTPUT"
+
+      - name: Execute detection and Jira sync
+        if: steps.diff.outputs.has_changes == 'true'
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL || 'https://api.groq.com/openai/v1' }}
+          LLM_MODEL: ${{ vars.LLM_MODEL || 'openai/gpt-oss-120b' }}
+
+          ORG_RULES_FILE: ${{ inputs.org_rules_path }}
+          REPO_RULES_FILE: ${{ inputs.repo_rules_path }}
+          TARGET_CONTENT_FILE: pr-changes.patch
+          OUTPUT_REPORT_FILE: tech-debt-report.json
+
+          REPO_NAME: ${{ github.repository }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          GITHUB_EVENT_NAME: ${{ inputs.event_name }}
+          PR_REVIEW_STATE: ${{ inputs.review_state }}
+          PR_MERGED: ${{ inputs.pr_merged }}
+
+          MAIN_BRANCHES: ${{ vars.MAIN_BRANCHES || 'main,master' }}
+          INTEGRATION_BRANCHES: ${{ vars.INTEGRATION_BRANCHES || 'develop' }}
+
+          JIRA_BASE_URL: ${{ vars.JIRA_BASE_URL }}
+          JIRA_USER_EMAIL: ${{ secrets.JIRA_USER_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          JIRA_PROJECT_KEY: ${{ vars.JIRA_PROJECT_KEY }}
+          JIRA_ISSUE_TYPE: ${{ vars.JIRA_ISSUE_TYPE || 'Task' }}
+          DRY_RUN: ${{ vars.DRY_RUN || 'false' }}
+        run: python org-standards/scripts/detect_and_sync_jira.py
+
+      - name: Comment summary on PR
+        if: steps.diff.outputs.has_changes == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            if (!fs.existsSync('tech-debt-report.json')) return;
+            const report = JSON.parse(fs.readFileSync('tech-debt-report.json', 'utf8'));
+            const lines = [
+              `### 🤖 Detección de Deuda Técnica`,
+              `- **Rama destino:** \`${report.branch}\` | **Evento:** \`${report.event}\``,
+              `- **Política Jira:** ${report.policy_decision.reason}`,
+              `- **Hallazgos evaluados:** ${report.total_findings}`,
+              `- **Tickets Jira creados:** ${report.created_jira_tickets.length ? report.created_jira_tickets.join(', ') : 'Ninguno'}`,
+              ''
+            ];
+            for (const f of report.findings) {
+              lines.push(`- **[${f.rule_id}]** \`${f.severity}\` — **${f.title}** (\`${f.file_path}:${f.line_start}\`)`);
+              if (f.jira_key) {
+                lines.push(`  - Ticket Jira: **${f.jira_key}** (asignación manual por persona: GitHub Copilot o desarrollador con acceso de escritura)`);
+              }
+            }
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: ${{ inputs.pr_number }},
+              body: lines.join('\n')
+            });
