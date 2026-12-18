@@ -29,7 +29,7 @@ on:
         required: true
       JIRA_API_TOKEN:
         required: true
-      STANDARDS_READ_TOKEN:
+      ORG_RULES_TOKEN:
         required: false
 
 permissions:
@@ -50,7 +50,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ inputs.standards_repo || format('{0}/org-tech-debt-standards', github.repository_owner) }}
-          token: ${{ secrets.STANDARDS_READ_TOKEN || github.token }}
+          token: ${{ secrets.ORG_RULES_TOKEN || github.token }}
           path: org-standards
 
       - name: Set up Python
