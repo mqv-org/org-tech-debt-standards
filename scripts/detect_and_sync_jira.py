@@ -124,6 +124,8 @@ def read_target_content(content_file: str | None) -> str:
     if not path.exists():
         raise FileNotFoundError(f"No existe el archivo de contenido objetivo: {path}")
     content = path.read_text(encoding="utf-8", errors="replace")
+    print("mich path ", path)
+    print("mich content from path", content)
     max_chars = int(os.getenv("MAX_CONTENT_CHARS", "45000"))
     if len(content) > max_chars:
         content = content[:max_chars] + "\n\n[... CONTENIDO TRUNCADO POR LÍMITE DE CONTEXTO ...]"
