@@ -222,7 +222,9 @@ def analyze_with_llm(
         "Content-Type": "application/json",
     }
 
-    resp = requests.post(endpoint, headers=headers, json=payload, timeout=90)
+    print("payload before request mich = " + payload)
+    
+    # resp = requests.post(endpoint, headers=headers, json=payload, timeout=90)
     resp.raise_for_status()
     data = resp.json()
 
