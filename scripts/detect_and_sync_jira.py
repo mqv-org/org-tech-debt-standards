@@ -105,17 +105,31 @@ def load_merged_rules(org_rules: dict[str, Any], repo_rules: dict[str, Any] | No
 
 
 def is_excluded_path(file_path: str, exclusions: list[str]) -> bool:
-    normalized = file_path.lstrip("./").replace("\\", "/")
+    normalized = file_path.strip().lstrip("./").replace("\\", "/")
     if not normalized:
         return False
     for pattern in exclusions:
-        pat = pattern.lstrip("./").replace("\\", "/")
+        pat = pattern.strip().lstrip("./").replace("\\", "/")
+        if not pat:
+            continue
+        # Si termina en '/', excluir todo lo que esté dentro
+        if pat.endswith("/"):
+            if normalized.startswith(pat):
+                return True
+            continue
+        # Match exacto de prefijo para patrones tipo "carpeta/**"
+        if pat.endswith("/**"):
+            prefix = pat[:-3]
+            if normalized == prefix or normalized.startswith(prefix + "/"):
+                return True
         if fnmatch.fnmatch(normalized, pat):
             return True
         if pat.startswith("**/") and fnmatch.fnmatch(normalized, pat[3:]):
             return True
+        # Coincidencia por segmento de carpeta (ej. "node_modules" o "generated")
+        if "/" not in pat and "*" not in pat and pat in normalized.split("/"):
+            return True
     return False
-
 
 def read_target_content(content_file: str | None) -> str:
     if not content_file:
@@ -123,54 +137,77 @@ def read_target_content(content_file: str | None) -> str:
     path = Path(content_file)
     if not path.exists():
         raise FileNotFoundError(f"No existe el archivo de contenido objetivo: {path}")
-    content = path.read_text(encoding="utf-8", errors="replace")
-    print("mich content from path", content)
-    max_chars = int(os.getenv("MAX_CONTENT_CHARS", "45000"))
-    if len(content) > max_chars:
-        content = content[:max_chars] + "\n\n[... CONTENIDO TRUNCADO POR LÍMITE DE CONTEXTO ...]"
-    return content
+    return path.read_text(encoding="utf-8", errors="replace")
 
-import re
+def _extract_diff_path(header: str) -> str:
+    match = re.match(
+        r'^diff --git\s+(?:"?[a-zA-Z]/(.+?)"?)\s+(?:"?[a-zA-Z]/(.+?)"?)$',
+        header.strip(),
+    )
+    if match:
+        a_path = match.group(1).strip()
+        b_path = match.group(2).strip()
+        return b_path if b_path != "/dev/null" else a_path
 
-
+    # Fallback para rutas con espacios o prefijos no estándar
+    b_idx = header.rfind(" b/")
+    if b_idx != -1:
+        return header[b_idx + 3 :].strip().strip('"')
+    return ""
+    
 def filter_excluded_content(content: str, exclusions: list[str]) -> str:
-    if not content or not exclusions:
+    if not content:
         return content
 
-    # Caso 1: Diff unificado de Git (bloques iniciados por "diff --git a/... b/...")
-    if "\ndiff --git " in content or content.startswith("diff --git "):
-        parts = re.split(r"(?=^diff --git )", content, flags=re.MULTILINE)
-        kept_parts: list[str] = []
-        for part in parts:
-            if not part.strip():
-                continue
-            header_match = re.match(r"^diff --git a/(.+?) b/(.+?)$", part.splitlines()[0])
-            candidate_path = ""
-            if header_match:
-                b_path = header_match.group(2).strip()
-                a_path = header_match.group(1).strip()
-                candidate_path = b_path if b_path != "/dev/null" else a_path
-            if candidate_path and is_excluded_path(candidate_path, exclusions):
-                continue
-            kept_parts.append(part)
-        return "".join(kept_parts)
+    filtered = content
+    removed_blocks = 0
 
-    # Caso 2: Bloques delimitados por marcadores explícitos de archivo ("=== FILE: ruta ===")
-    section_pattern = re.compile(r"(?=^(?:===|---)\s*FILE:\s*.+?(?:\s*(?:===|---))?\s*$)", re.MULTILINE)
-    if section_pattern.search(content):
-        sections = section_pattern.split(content)
-        kept_sections: list[str] = []
-        for sec in sections:
-            if not sec.strip():
-                continue
-            first_line = sec.splitlines()[0]
-            file_match = re.match(r"^(?:===|---)\s*FILE:\s*(.+?)\s*(?:===|---)?$", first_line)
-            if file_match and is_excluded_path(file_match.group(1).strip(), exclusions):
-                continue
-            kept_sections.append(sec)
-        return "\n".join(kept_sections)
+    if exclusions:
+        # Caso 1: Diff unificado de Git
+        if "\ndiff --git " in filtered or filtered.startswith("diff --git "):
+            parts = re.split(r"(?=^diff --git )", filtered, flags=re.MULTILINE)
+            kept_parts: list[str] = []
+            for part in parts:
+                if not part.strip():
+                    continue
+                candidate_path = _extract_diff_path(part.splitlines()[0])
+                if candidate_path and is_excluded_path(candidate_path, exclusions):
+                    removed_blocks += 1
+                    continue
+                kept_parts.append(part)
+            filtered = "".join(kept_parts)
 
-    return content
+        # Caso 2: Bloques delimitados por "=== FILE: ruta ==="
+        else:
+            section_pattern = re.compile(
+                r"(?=^(?:===|---)\s*FILE:\s*.+?(?:\s*(?:===|---))?\s*$)",
+                re.MULTILINE,
+            )
+            if section_pattern.search(filtered):
+                sections = section_pattern.split(filtered)
+                kept_sections: list[str] = []
+                for sec in sections:
+                    if not sec.strip():
+                        continue
+                    first_line = sec.splitlines()[0]
+                    file_match = re.match(
+                        r"^(?:===|---)\s*FILE:\s*(.+?)\s*(?:===|---)?$",
+                        first_line,
+                    )
+                    if file_match and is_excluded_path(file_match.group(1).strip(), exclusions):
+                        removed_blocks += 1
+                        continue
+                    kept_sections.append(sec)
+                filtered = "\n".join(kept_sections)
+
+    if removed_blocks:
+        print(f"filter_excluded_content: descartados {removed_blocks} bloques por global_exclusions.")
+
+    max_chars = int(os.getenv("MAX_CONTENT_CHARS", "45000"))
+    if len(filtered) > max_chars:
+        filtered = filtered[:max_chars] + "\n\n[... CONTENIDO TRUNCADO POR LÍMITE DE CONTEXTO ...]"
+
+    return filtered
 
 def analyze_with_llm(
     rules: list[dict[str, Any]],
