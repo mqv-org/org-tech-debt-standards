@@ -19,6 +19,7 @@ evaluation_defaults:
     - "**/dist/**"
     - "**/build/**"
     - "**/.git/**"
+    - "**/.github/**"
     - "**/*.min.*"
     - "**/migrations/**"
     - "**/generated/**"
