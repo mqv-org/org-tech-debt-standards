@@ -224,7 +224,8 @@ def analyze_with_llm(
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
-
+    
+    print("user_payload before request mich = ", json.dumps(user_payload, indent=2, ensure_ascii=False))
     print("payload before request mich = ", json.dumps(payload, indent=2, ensure_ascii=False))
     
     # resp = requests.post(endpoint, headers=headers, json=payload, timeout=90)
