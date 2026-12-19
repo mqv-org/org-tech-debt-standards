@@ -203,7 +203,7 @@ def filter_excluded_content(content: str, exclusions: list[str]) -> str:
     if removed_blocks:
         print(f"filter_excluded_content: descartados {removed_blocks} bloques por global_exclusions.")
 
-    max_chars = int(os.getenv("MAX_CONTENT_CHARS", "45000"))
+    max_chars = int(os.getenv("MAX_CONTENT_CHARS", "20000"))
     if len(filtered) > max_chars:
         filtered = filtered[:max_chars] + "\n\n[... CONTENIDO TRUNCADO POR LÍMITE DE CONTEXTO ...]"
 
