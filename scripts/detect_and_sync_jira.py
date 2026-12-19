@@ -229,6 +229,11 @@ def analyze_with_llm(
         "Analiza el código o diff entregado usando ÚNICAMENTE las reglas y criterios provistos. "
         "Respeta el contexto técnico del repositorio (lenguaje, versión, build tool, convenciones). "
         "No inventes reglas ni categorías fuera de las permitidas. "
+        "Si el contenido viene en formato de diff unificado de Git o bloques '=== FILE: ... ===': "
+        "(1) ignora metadatos de control de versiones ('diff --git', 'index', '---', '+++', '@@', líneas eliminadas '-'); "
+        "(2) enfoca los hallazgos en el código presente o agregado en la versión nueva, usando las líneas removidas ('-') solo como contexto; "
+        "(3) calcula 'line_start' y 'line_end' siempre usando la numeración del lado nuevo ('+' / archivo resultante, según los encabezados '@@ -old_start,old_count +new_start,new_count @@'), nunca la del archivo original; "
+        "(4) en 'file_path', usa la ruta relativa limpia sin prefijos 'a/' ni 'b/'. "
         "Devuelve SIEMPRE un JSON válido con el esquema: "
         '{"findings": [{"rule_id": "...", "category": "...", "title": "...", '
         '"severity": "low|medium|high|critical", "file_path": "...", '
