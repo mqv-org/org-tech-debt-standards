@@ -264,10 +264,13 @@ def analyze_with_llm(
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
-    
-    print("user_payload before request mich = ", json.dumps(user_payload, indent=2, ensure_ascii=False))
-    print("payload.messages[0] mich = ", json.dumps(payload.messages[0], indent=2, ensure_ascii=False))
-    print("payload.messages[1] mich = ", json.dumps(payload.messages[1], indent=2, ensure_ascii=False))
+
+    print("----------- init: before request mich -----------")
+    print("user_payload mich = ", json.dumps(user_payload, indent=2, ensure_ascii=False))
+    print("payload.messages[0] mich = ", json.dumps(payload["messages"][0], indent=2, ensure_ascii=False))
+    print("payload.messages[1] mich = ", json.dumps(payload["messages"][1], indent=2, ensure_ascii=False))
+    print("payload messages len mich = ", len(json.dumps(payload["messages"][0], indent=2, ensure_ascii=False)) + len(json.dumps(payload["messages"][1], indent=2, ensure_ascii=False)))
+    print("----------- end: before request mich -----------")
     
     # resp = requests.post(endpoint, headers=headers, json=payload, timeout=90)
     resp.raise_for_status()
