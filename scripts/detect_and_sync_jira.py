@@ -260,7 +260,7 @@ def analyze_with_llm(
         "Content-Type": "application/json",
     }
     
-    print("user_payload.changes_or_code before request mich = ", json.dumps(user_payload.changes_or_code, indent=2, ensure_ascii=False))
+    print("user_payload before request mich = ", json.dumps(user_payload, indent=2, ensure_ascii=False))
     
     # resp = requests.post(endpoint, headers=headers, json=payload, timeout=90)
     resp.raise_for_status()
