@@ -67,8 +67,8 @@ jobs:
         shell: bash
         run: |
           cd target-repo
-          if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
-            git diff HEAD~1 HEAD > ../audit-context.patch
+          if [ "${GITHUB_EVENT_NAME:-}" != "workflow_dispatch" ] && git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            git diff HEAD~1 HEAD -- . ':!.github' > ../audit-context.patch
           fi
           if [ ! -s ../audit-context.patch ]; then
             : > ../audit-context.patch
