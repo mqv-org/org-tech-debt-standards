@@ -494,6 +494,10 @@ def main() -> int:
         "total_findings": len(enriched_findings),
         "created_jira_tickets": created_keys,
         "findings": enriched_findings,
+        "merged_rules" : merged_rules,
+        "repo_context" : cfg["repo_context"],
+        "raw_content" : raw_content,
+        "content_text" : content_text,
     }
 
     Path(output_report_path).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
