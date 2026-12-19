@@ -94,6 +94,7 @@ jobs:
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
           LLM_MODEL: ${{ vars.LLM_MODEL }}
+          MAX_CONTENT_CHARS: ${{ vars.MAX_CONTENT_CHARS_PR || vars.MAX_CONTENT_CHARS || '12000' }}
 
           ORG_RULES_FILE: ${{ inputs.org_rules_path }}
           REPO_RULES_FILE: ${{ inputs.repo_rules_path }}
