@@ -266,7 +266,8 @@ def analyze_with_llm(
     }
     
     print("user_payload before request mich = ", json.dumps(user_payload, indent=2, ensure_ascii=False))
-    print("payload.messages mich = ", json.dumps(payload.messages, indent=2, ensure_ascii=False))
+    print("payload.messages[0] mich = ", json.dumps(payload.messages[0], indent=2, ensure_ascii=False))
+    print("payload.messages[1] mich = ", json.dumps(payload.messages[1], indent=2, ensure_ascii=False))
     
     # resp = requests.post(endpoint, headers=headers, json=payload, timeout=90)
     resp.raise_for_status()
