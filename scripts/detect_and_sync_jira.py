@@ -462,7 +462,6 @@ def create_jira_ticket(
     resp.raise_for_status()
     return resp.json().get("key", "")
 
-
 def main() -> int:
     org_rules_data = load_yaml_file(os.getenv("ORG_RULES_FILE"), required=True) or {}
     repo_rules_data = load_yaml_file(os.getenv("REPO_RULES_FILE"), required=False)
@@ -484,28 +483,43 @@ def main() -> int:
     }
 
     is_pr_event = event_name.startswith("pull_request")
-    active_categories = {r["category"] for r in merged_rules}
     category_exclusions: dict[str, list[str]] = cfg.get("category_exclusions") or {}
 
-    common_category_exclusions: list[str] = []
-    if not is_pr_event and active_categories:
+    audit_category_raw = os.getenv("AUDIT_CATEGORY", "").strip().lower()
+    audit_category = "" if audit_category_raw in {"", "all", "none"} else audit_category_raw
+
+    if audit_category and audit_category not in cfg["allowed_categories"]:
+        raise ValueError(
+            f"AUDIT_CATEGORY inválido '{audit_category}'. "
+            f"Permitidos: {sorted(cfg['allowed_categories'])}"
+        )
+
+    active_rules = (
+        [r for r in merged_rules if r["category"] == audit_category]
+        if (not is_pr_event and audit_category)
+        else merged_rules
+    )
+
+    if is_pr_event:
+        input_exclusions = cfg["global_exclusions"]
+    elif audit_category:
+        cat_globs = category_exclusions.get(audit_category, [])
+        input_exclusions = list(dict.fromkeys(cfg["global_exclusions"] + cat_globs))
+    else:
+        active_categories = {r["category"] for r in active_rules}
         per_cat_sets = [
             set(category_exclusions.get(cat, []))
             for cat in active_categories
         ]
-        if per_cat_sets:
-            common_category_exclusions = sorted(set.intersection(*per_cat_sets))
-
-    input_exclusions = (
-        cfg["global_exclusions"]
-        if is_pr_event
-        else list(dict.fromkeys(cfg["global_exclusions"] + common_category_exclusions))
-    )
+        common_category_exclusions = sorted(set.intersection(*per_cat_sets)) if per_cat_sets else []
+        input_exclusions = list(
+            dict.fromkeys(cfg["global_exclusions"] + common_category_exclusions)
+        )
 
     raw_content = read_target_content(os.getenv("TARGET_CONTENT_FILE"))
     content_text = filter_excluded_content(raw_content, input_exclusions)
     raw_findings = analyze_with_llm(
-        rules=merged_rules,
+        rules=active_rules,
         repo_context=cfg["repo_context"],
         context_text=content_text,
         repo_name=repo_name,
@@ -584,21 +598,22 @@ def main() -> int:
         "repository": repo_name,
         "branch": target_branch,
         "event": event_name,
+        "audit_category": audit_category or "all",
         "policy_decision": {"create_ticket": create_ticket, "reason": reason},
         "total_raw_findings": len(raw_findings),
         "total_findings": len(enriched_findings),
         "created_jira_tickets": created_keys,
         "findings": enriched_findings,
-        "merged_rules" : merged_rules,
-        "repo_context" : cfg["repo_context"],
-        "raw_content" : raw_content,
-        "content_text" : content_text,
+        "merged_rules": merged_rules,
+        "active_rules": active_rules,
+        "repo_context": cfg["repo_context"],
+        "raw_content": raw_content,
+        "content_text": content_text,
     }
 
     Path(output_report_path).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(report, indent=2, ensure_ascii=False))
     return 0
-
 
 if __name__ == "__main__":
     try:
