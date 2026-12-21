@@ -10,6 +10,10 @@ on:
         required: false
         type: string
         default: ""
+      audit_category:
+        required: false
+        type: string
+        default: ""
       standards_repo:
         required: false
         type: string
@@ -94,6 +98,7 @@ jobs:
           REPO_NAME: ${{ github.repository }}
           TARGET_BRANCH: ${{ inputs.target_branch }}
           GITHUB_EVENT_NAME: "schedule"
+          AUDIT_CATEGORY: ${{ inputs.audit_category || vars.TECH_DEBT_AUDIT_CATEGORY || '' }}
 
           MAIN_BRANCHES: ${{ vars.MAIN_BRANCHES || 'main,master' }}
           INTEGRATION_BRANCHES: ${{ vars.INTEGRATION_BRANCHES || 'develop' }}
@@ -110,6 +115,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: tech-debt-report-${{ github.run_id }}
+          name: tech-debt-report-${{ inputs.audit_category || 'all' }}-${{ github.run_id }}
           path: tech-debt-audit-report.json
           if-no-files-found: ignore
