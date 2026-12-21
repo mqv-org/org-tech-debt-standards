@@ -293,7 +293,7 @@ def analyze_with_llm(
     print("payload messages len mich = ", len(json.dumps(payload["messages"][0], indent=2, ensure_ascii=False)) + len(json.dumps(payload["messages"][1], indent=2, ensure_ascii=False)))
     print("----------- end: before request mich -----------")
     
-    # resp = requests.post(endpoint, headers=headers, json=payload, timeout=90)
+    resp = requests.post(endpoint, headers=headers, json=payload, timeout=90)
     resp.raise_for_status()
     data = resp.json()
 
@@ -607,8 +607,6 @@ def main() -> int:
         "merged_rules": merged_rules,
         "active_rules": active_rules,
         "repo_context": cfg["repo_context"],
-        "raw_content": raw_content,
-        "content_text": content_text,
     }
 
     Path(output_report_path).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
