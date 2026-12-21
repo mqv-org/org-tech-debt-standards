@@ -50,6 +50,16 @@ def get_evaluation_config(org_rules: dict[str, Any], repo_rules: dict[str, Any] 
     if min_sev not in SEVERITY_RANK:
         min_sev = "medium"
 
+    raw_cat_exclusions = defaults.get("category_exclusions") or {}
+    category_exclusions: dict[str, list[str]] = {}
+    if isinstance(raw_cat_exclusions, dict):
+        for cat, globs in raw_cat_exclusions.items():
+            cat_key = str(cat).strip()
+            if cat_key in allowed_categories and isinstance(globs, list):
+                category_exclusions[cat_key] = [
+                    str(p).strip() for p in globs if str(p).strip()
+                ]
+
     return {
         "allowed_categories": allowed_categories,
         "allow_repo_override": bool(enforcement.get("allow_repo_override", False)),
@@ -58,10 +68,10 @@ def get_evaluation_config(org_rules: dict[str, Any], repo_rules: dict[str, Any] 
         "max_findings_per_pr": int(defaults.get("max_findings_per_pr") or 10),
         "max_findings_per_audit_batch": int(defaults.get("max_findings_per_audit_batch") or 25),
         "global_exclusions": [str(p).strip() for p in (defaults.get("global_exclusions") or []) if str(p).strip()],
+        "category_exclusions": category_exclusions,
         "repo_context": (repo_rules or {}).get("repo_context") or {},
     }
-
-
+    
 def load_merged_rules(org_rules: dict[str, Any], repo_rules: dict[str, Any] | None) -> list[dict[str, Any]]:
     cfg = get_evaluation_config(org_rules, repo_rules)
     allowed_categories: set[str] = cfg["allowed_categories"]
@@ -104,11 +114,21 @@ def load_merged_rules(org_rules: dict[str, Any], repo_rules: dict[str, Any] | No
     return list(merged_by_id.values())
 
 
-def is_excluded_path(file_path: str, exclusions: list[str]) -> bool:
+def is_excluded_path(
+    file_path: str,
+    exclusions: list[str],
+    category_exclusions: dict[str, list[str]] | None = None,
+    category: str | None = None,
+) -> bool:
     normalized = file_path.strip().lstrip("./").replace("\\", "/")
     if not normalized:
         return False
-    for pattern in exclusions:
+        
+    effective_exclusions = list(exclusions)
+    if category and category_exclusions:
+        effective_exclusions.extend(category_exclusions.get(category, []))
+    
+    for pattern in effective_exclusions:
         pat = pattern.strip().lstrip("./").replace("\\", "/")
         if not pat:
             continue
@@ -463,6 +483,25 @@ def main() -> int:
         b.strip() for b in os.getenv("INTEGRATION_BRANCHES", "develop").split(",") if b.strip()
     }
 
+    is_pr_event = event_name.startswith("pull_request")
+    active_categories = {r["category"] for r in merged_rules}
+    category_exclusions: dict[str, list[str]] = cfg.get("category_exclusions") or {}
+
+    common_category_exclusions: list[str] = []
+    if not is_pr_event and active_categories:
+        per_cat_sets = [
+            set(category_exclusions.get(cat, []))
+            for cat in active_categories
+        ]
+        if per_cat_sets:
+            common_category_exclusions = sorted(set.intersection(*per_cat_sets))
+
+    input_exclusions = (
+        cfg["global_exclusions"]
+        if is_pr_event
+        else list(dict.fromkeys(cfg["global_exclusions"] + common_category_exclusions))
+    )
+
     raw_content = read_target_content(os.getenv("TARGET_CONTENT_FILE"))
     content_text = filter_excluded_content(raw_content, cfg["global_exclusions"])
     raw_findings = analyze_with_llm(
@@ -475,10 +514,15 @@ def main() -> int:
 
     filtered_findings = [
         f for f in raw_findings
-        if not is_excluded_path(str(f.get("file_path") or ""), cfg["global_exclusions"])
+        if not is_excluded_path(
+            str(f.get("file_path") or ""),
+            cfg["global_exclusions"],
+            category_exclusions=None if is_pr_event else category_exclusions,
+            category=None if is_pr_event else str(f.get("category") or ""),
+        )
     ]
 
-    max_cap = cfg["max_findings_per_pr"] if event_name.startswith("pull_request") else cfg["max_findings_per_audit_batch"]
+    max_cap = cfg["max_findings_per_pr"] if is_pr_event else cfg["max_findings_per_audit_batch"]
     capped_findings = filtered_findings[:max_cap]
 
     create_ticket, reason = should_create_jira_ticket(
