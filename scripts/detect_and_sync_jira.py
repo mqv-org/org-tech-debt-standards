@@ -503,7 +503,7 @@ def main() -> int:
     )
 
     raw_content = read_target_content(os.getenv("TARGET_CONTENT_FILE"))
-    content_text = filter_excluded_content(raw_content, cfg["global_exclusions"])
+    content_text = filter_excluded_content(raw_content, input_exclusions)
     raw_findings = analyze_with_llm(
         rules=merged_rules,
         repo_context=cfg["repo_context"],
