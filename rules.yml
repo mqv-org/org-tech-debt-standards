@@ -18,11 +18,33 @@ evaluation_defaults:
     - "**/vendor/**"
     - "**/dist/**"
     - "**/build/**"
+    - "**/target/**"
     - "**/.git/**"
     - ".github/**"
     - "**/*.min.*"
     - "**/migrations/**"
     - "**/generated/**"
+    - "**/generated-sources/**"
+  category_exclusions:
+    design_and_soft_code:
+      - "src/test/**"
+      - "**/*.md"
+      - "**/*.txt"
+      - "**/*.yml"
+      - "**/*.yaml"
+      - "**/*.json"
+    documentation_and_knowledge:
+      - "src/test/**"
+      - "**/*.properties"
+    test_quality_and_edge_cases:
+      - "src/main/resources/**"
+      - "**/*.md"
+      - "**/*.yml"
+      - "**/*.yaml"
+    observability_and_diagnostics:
+      - "src/test/**"
+      - "**/*.md"
+      - "**/*.txt"
 
 rules:
   # ==========================================================
