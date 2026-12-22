@@ -310,7 +310,7 @@ def analyze_with_llm(
     }
 
     print("----------- init: before request mich -----------")
-    print("context_text = changes_or_code len mich = ", len(context_text))
+    print("context_text = changes_or_code len mich = ", len(minimize_context_for_llm(context_text, is_audit=is_audit)))
     print("user_payload mich = ", json.dumps(user_payload, indent=2, ensure_ascii=False))
     print("payload.messages[0] mich = ", json.dumps(payload["messages"][0], indent=2, ensure_ascii=False))
     print("payload.messages[1] mich = ", json.dumps(payload["messages"][1], indent=2, ensure_ascii=False))
