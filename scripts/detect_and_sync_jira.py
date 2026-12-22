@@ -229,12 +229,36 @@ def filter_excluded_content(content: str, exclusions: list[str]) -> str:
 
     return filtered
 
+def minimize_context_for_llm(text: str, is_audit: bool) -> str:
+    if not text:
+        return text
+
+    # Quitar espacios finales por línea (seguro en diffs y archivos)
+    lines = [line.rstrip() for line in text.splitlines()]
+    normalized = "\n".join(lines)
+
+    # En diffs unificados no se tocan sangrías ni saltos estructurales; solo exceso de líneas en blanco
+    is_diff = "\ndiff --git " in normalized or normalized.startswith("diff --git ")
+    if is_diff or not is_audit:
+        return re.sub(r"\n{3,}", "\n\n", normalized).strip()
+
+    # En modo audit con bloques === FILE: ... ===, limpiar líneas separadoras vacías excesivas
+    normalized = re.sub(r"\n{3,}", "\n\n", normalized)
+    normalized = re.sub(
+        r"^(?:===|---)\s*FILE:\s*.+?\s*(?:===|---)?\s*\n\s*\n",
+        lambda m: m.group(0).splitlines()[0] + "\n",
+        normalized,
+        flags=re.MULTILINE,
+    )
+    return normalized.strip()
+
 def analyze_with_llm(
     rules: list[dict[str, Any]],
     repo_context: dict[str, Any],
     context_text: str,
     repo_name: str,
     branch_name: str,
+    is_audit: bool = False,
 ) -> list[dict[str, Any]]:
     api_key = os.getenv("LLM_API_KEY", "").strip()
     if not api_key:
@@ -267,7 +291,7 @@ def analyze_with_llm(
         "branch": branch_name,
         "repo_context": repo_context,
         "rules": rules,
-        "changes_or_code": context_text,
+        "changes_or_code": minimize_context_for_llm(context_text, is_audit=is_audit),
     }
 
     payload = {
@@ -524,6 +548,7 @@ def main() -> int:
         context_text=content_text,
         repo_name=repo_name,
         branch_name=target_branch,
+        is_audit=not is_pr_event,
     )
 
     filtered_findings = [
