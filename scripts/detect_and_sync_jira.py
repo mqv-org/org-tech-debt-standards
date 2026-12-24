@@ -259,7 +259,30 @@ def analyze_with_llm(
     repo_name: str,
     branch_name: str,
     is_audit: bool = False,
-) -> list[dict[str, Any]]:
+    max_content_chars: int | None = None,
+) -> dict[str, Any]:
+    
+    minimized_context = minimize_context_for_llm(context_text, is_audit=is_audit)
+    minimized_chars = len(minimized_context)
+
+    if not minimized_context.strip():
+        return {
+            "findings": [],
+            "llm_skipped": True,
+            "llm_skip_reason": "empty_minimized_content",
+            "minimized_chars": 0,
+        }
+
+    if max_content_chars is not None and minimized_chars > max_content_chars:
+        reason = f"exceeded_max_content_chars ({minimized_chars} > {max_content_chars})"
+        print(f"LLM omitido: {reason}.")
+        return {
+            "findings": [],
+            "llm_skipped": True,
+            "llm_skip_reason": reason,
+            "minimized_chars": minimized_chars,
+        }
+    
     api_key = os.getenv("LLM_API_KEY", "").strip()
     if not api_key:
         raise RuntimeError("Falta LLM_API_KEY en el entorno.")
@@ -267,6 +290,21 @@ def analyze_with_llm(
     base_url = os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
     model = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
     endpoint = f"{base_url}/chat/completions"
+
+    llm_rules = (
+        [
+            {
+                "id": r.get("id"),
+                "category": r.get("category"),
+                "severity": r.get("severity"),
+                "title": r.get("title"),
+                "detection_criteria": r.get("detection_criteria", []),
+            }
+            for r in rules
+        ]
+        if is_audit
+        else rules
+    )
 
     system_prompt = (
         "Eres un agente IA especializado en detección de deuda técnica. "
@@ -290,8 +328,8 @@ def analyze_with_llm(
         "repository": repo_name,
         "branch": branch_name,
         "repo_context": repo_context,
-        "rules": rules,
-        "changes_or_code": minimize_context_for_llm(context_text, is_audit=is_audit),
+        "rules": llm_rules,
+        "changes_or_code": minimized_context,
     }
 
     payload = {
@@ -304,19 +342,19 @@ def analyze_with_llm(
         ],
     }
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
-
     print("----------- init: before request mich -----------")
     print("context_text = changes_or_code len mich sin minimizar = ", len(context_text))
-    print("context_text = changes_or_code len mich = ", len(minimize_context_for_llm(context_text, is_audit=is_audit)))
+    print("context_text = changes_or_code len mich = ", minimized_chars)
     print("user_payload mich = ", json.dumps(user_payload, indent=2, ensure_ascii=False))
     print("payload.messages[0] mich = ", json.dumps(payload["messages"][0], indent=2, ensure_ascii=False))
     print("payload.messages[1] mich = ", json.dumps(payload["messages"][1], indent=2, ensure_ascii=False))
     print("payload messages len mich = ", len(json.dumps(payload["messages"][0], indent=2, ensure_ascii=False)) + len(json.dumps(payload["messages"][1], indent=2, ensure_ascii=False)))
     print("----------- end: before request mich -----------")
+    
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
     
     resp = requests.post(endpoint, headers=headers, json=payload, timeout=90)
     resp.raise_for_status()
@@ -338,7 +376,13 @@ def analyze_with_llm(
             if sev not in SEVERITY_RANK:
                 sev = "medium"
             validated.append({**item, "rule_id": rule_id, "category": category, "severity": sev})
-    return validated
+            
+    return {
+        "findings": validated,
+        "llm_skipped": False,
+        "llm_skip_reason": "",
+        "minimized_chars": minimized_chars,
+    }
 
 
 def compute_fingerprint(repo_name: str, finding: dict[str, Any]) -> str:
@@ -541,16 +585,20 @@ def main() -> int:
             dict.fromkeys(cfg["global_exclusions"] + common_category_exclusions)
         )
 
+    max_content_chars = int(os.getenv("MAX_CONTENT_CHARS", "20000"))
     raw_content = read_target_content(os.getenv("TARGET_CONTENT_FILE"))
     content_text = filter_excluded_content(raw_content, input_exclusions)
-    raw_findings = analyze_with_llm(
+
+    llm_result = analyze_with_llm(
         rules=active_rules,
         repo_context=cfg["repo_context"],
         context_text=content_text,
         repo_name=repo_name,
         branch_name=target_branch,
         is_audit=not is_pr_event,
+        max_content_chars=max_content_chars,
     )
+    raw_findings = llm_result["findings"]
 
     filtered_findings = [
         f for f in raw_findings
@@ -619,7 +667,7 @@ def main() -> int:
             "jira_action": jira_action,
             "jira_key": jira_key,
         })
-
+    
     report = {
         "repository": repo_name,
         "branch": target_branch,
@@ -633,6 +681,11 @@ def main() -> int:
         "merged_rules": merged_rules,
         "active_rules": active_rules,
         "repo_context": cfg["repo_context"],
+        "max_content_chars": max_content_chars,
+        "filtered_content_chars": len(content_text),
+        "minimized_content_chars": llm_result["minimized_chars"],
+        "llm_skipped": llm_result["llm_skipped"],
+        "llm_skip_reason": llm_result["llm_skip_reason"],
     }
 
     Path(output_report_path).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
