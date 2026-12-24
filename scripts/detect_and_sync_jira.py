@@ -678,7 +678,6 @@ def main() -> int:
         "total_findings": len(enriched_findings),
         "created_jira_tickets": created_keys,
         "findings": enriched_findings,
-        "merged_rules": merged_rules,
         "active_rules": active_rules,
         "repo_context": cfg["repo_context"],
         "max_content_chars": max_content_chars,
