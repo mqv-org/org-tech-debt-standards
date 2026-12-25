@@ -225,7 +225,7 @@ def filter_excluded_content(content: str, exclusions: list[str]) -> str:
 
     return filtered
 
-def minimize_context_for_llm(text: str, is_audit: bool) -> str:
+def minimize_context_for_llm_old(text: str, is_audit: bool) -> str:
     if not text:
         return text
 
@@ -247,6 +247,129 @@ def minimize_context_for_llm(text: str, is_audit: bool) -> str:
         flags=re.MULTILINE,
     )
     return normalized.strip()
+
+def minimize_context_for_llm(text: str, is_audit: bool) -> str:
+    if not text:
+        return text
+
+    # 1. Normalizar saltos de línea y quitar espacios finales por línea
+    lines = [line.rstrip() for line in text.splitlines()]
+    normalized = "\n".join(lines)
+
+    # 2. En diffs unificados no se tocan sangrías ni saltos estructurales
+    is_diff = "\ndiff --git " in normalized or normalized.startswith(
+        "diff --git "
+    )
+    if is_diff or not is_audit:
+        return re.sub(r"\n{3,}", "\n\n", normalized).strip()
+
+    # 3. En modo audit: dividir por cabeceras de archivo para minificar cada bloque por separado
+    header_pattern = re.compile(
+        r"^((?:===|---)\s*FILE:\s*.+?\s*(?:===|---)?)\s*$", re.MULTILINE
+    )
+    parts = header_pattern.split(normalized)
+
+    # Si no hay cabeceras FILE:, minificar todo el texto como un único bloque
+    if len(parts) == 1:
+        return _minify_source_block(normalized, filename="").strip()
+
+    result = []
+    # parts[0] es cualquier texto previo al primer FILE:
+    if parts[0].strip():
+        result.append(re.sub(r"\n{3,}", "\n\n", parts[0]).strip())
+
+    # Iterar en pares: (cabecera, contenido_del_archivo)
+    for i in range(1, len(parts), 2):
+        header = parts[i].strip()
+        content = parts[i + 1] if i + 1 < len(parts) else ""
+
+        # Extraer extensión del archivo desde la cabecera (ej. .java, .py, .ts)
+        match = re.search(r"FILE:\s*(.+?)(?:\s*(?:===|---))?$", header)
+        filename = match.group(1).strip() if match else ""
+
+        minified_content = _minify_source_block(content, filename)
+        if minified_content:
+            result.append(f"{header}\n{minified_content}")
+
+    return "\n".join(result).strip()
+
+
+def _minify_source_block(code: str, filename: str) -> str:
+    if not code.strip():
+        return ""
+
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+
+    # No minificar agresivamente archivos de configuración o documentación donde la sangría importa
+    if ext in {"yml", "yaml", "md", "txt", "properties", "toml", "ini"}:
+        return re.sub(r"\n{2,}", "\n", code).strip()
+
+    # Detectar si es Python (donde la indentación es sintáctica y no se debe borrar)
+    is_python = ext == "py" or (
+        not ext and re.search(r"^\s*def\s+\w+\s*\(", code, re.MULTILINE)
+    )
+
+    # 1. Proteger strings ("..." y '...') y text blocks ("""...""" y '''...''')
+    strings = []
+
+    def save_string(match):
+        strings.append(match.group(0))
+        return f"__STR_{len(strings)-1}__"
+
+    code = re.sub(
+        r'("""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\')',
+        save_string,
+        code,
+    )
+
+    if is_python:
+        # En Python: quitar todos los comentarios # y líneas vacías, respetando la indentación
+        code = re.sub(r"#.*", "", code)
+        lines = [line.rstrip() for line in code.splitlines() if line.strip()]
+        code = "\n".join(lines)
+    else:
+        # Lenguajes tipo C/Java/JS/TS/Go/Kotlin/C#:
+        # 2. Eliminar todos los comentarios de bloque (/* ... */) y de línea (// ...)
+        code = re.sub(r"/\*[\s\S]*?\*/", "", code)
+        code = re.sub(r"//.*", "", code)
+
+        # 3. Colapsar bloques repetitivos de imports manteniendo visibilidad de acoplamiento
+        code = _compact_imports(code)
+
+        # 4. Quitar indentación y líneas vacías
+        lines = [line.strip() for line in code.splitlines() if line.strip()]
+        code = "\n".join(lines)
+
+        # 5. Comprimir espacios múltiples horizontales
+        code = re.sub(r"[ \t]+", " ", code)
+
+        # 6. Quitar espacios innecesarios alrededor de operadores y llaves (mantiene saltos de línea)
+        code = re.sub(r"\s*([{}()\[\];,<>?:=+\-*/&|^!%])\s*", r"\1", code)
+
+    # 7. Restaurar strings originales
+    for i, s in enumerate(strings):
+        code = code.replace(f"__STR_{i}__", s)
+
+    return code.strip()
+
+def _compact_imports(code: str) -> str:
+    """Agrupa múltiples líneas de import consecutivas en una sola línea compacta."""
+
+    def replace_block(match):
+        lines = [
+            l.strip() for l in match.group(0).strip().splitlines() if l.strip()
+        ]
+        if len(lines) <= 2:
+            return "\n".join(lines) + "\n"
+        items = [re.sub(r"^import\s+(?:static\s+)?|;$", "", l) for l in lines]
+        return f"imports({len(items)}): {','.join(items)}\n"
+
+    return re.sub(
+        r"(?:^[ \t]*import\s+[^\n]+\n){3,}",
+        replace_block,
+        code,
+        flags=re.MULTILINE,
+    )
 
 def analyze_with_llm(
     rules: list[dict[str, Any]],
