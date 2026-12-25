@@ -448,7 +448,7 @@ def _post_groq_with_retry(
         
         try
             resp = requests.post(endpoint, headers=headers, json=payload, timeout=90)
-        except Exception as e
+        except Exception as e:
             print(f"Error mich : {e}")
             
         if resp.status_code == 429 and attempt < max_retries:
