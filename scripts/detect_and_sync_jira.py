@@ -445,7 +445,12 @@ def _post_groq_with_retry(
 ) -> dict[str, Any]:
     backoff = 20.0
     for attempt in range(1, max_retries + 1):
-        resp = requests.post(endpoint, headers=headers, json=payload, timeout=90)
+        
+        try
+            resp = requests.post(endpoint, headers=headers, json=payload, timeout=90)
+        except Exception as e
+            print(f"Error mich : {e}")
+            
         if resp.status_code == 429 and attempt < max_retries:
             retry_after = resp.headers.get("Retry-After")
             wait_s = float(retry_after) if retry_after and retry_after.isdigit() else backoff
