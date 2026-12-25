@@ -89,7 +89,7 @@ jobs:
           LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
           LLM_MODEL: ${{ vars.LLM_MODEL }}
           MAX_CONTENT_CHARS: ${{ vars.MAX_CONTENT_CHARS_AUDIT || vars.MAX_CONTENT_CHARS || '20000' }}
-          MAX_AUDIT_BATCHES: ${{ vars.MAX_AUDIT_BATCHES || '0' }}
+          LLM_BATCH_MAX_AUDIT: ${{ vars.LLM_BATCH_MAX_AUDIT || '0' }}
           LLM_BATCH_SLEEP_SECONDS: ${{ vars.LLM_BATCH_SLEEP_SECONDS || '15' }}
 
           ORG_RULES_FILE: ${{ inputs.org_rules_path }}
