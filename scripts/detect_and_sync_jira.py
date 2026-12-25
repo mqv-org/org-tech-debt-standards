@@ -446,7 +446,7 @@ def _post_groq_with_retry(
     backoff = 20.0
     for attempt in range(1, max_retries + 1):
         
-        try
+        try:
             resp = requests.post(endpoint, headers=headers, json=payload, timeout=90)
         except Exception as e:
             print(f"Error mich : {e}")
