@@ -771,8 +771,8 @@ def main() -> int:
         input_exclusions = list(dict.fromkeys(cfg["global_exclusions"] + common_category_exclusions))
 
     max_content_chars = int(os.getenv("MAX_CONTENT_CHARS", "20000"))
-    batch_sleep_seconds = float(os.getenv("GROQ_BATCH_SLEEP_SECONDS", "120"))
-    max_audit_batches = int(os.getenv("MAX_AUDIT_BATCHES", "0"))
+    batch_sleep_seconds = float(os.getenv("LLM_BATCH_SLEEP_SECONDS", "61"))
+    max_audit_batches = int(os.getenv("LLM_BATCH_MAX_AUDIT", "0"))
     skip_if_exceeds_pr = os.getenv("SKIP_LLM_IF_EXCEEDS_PR", "true").lower() == "true"
 
     raw_content = read_target_content(os.getenv("TARGET_CONTENT_FILE"))
