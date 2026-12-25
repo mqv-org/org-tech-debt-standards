@@ -584,6 +584,7 @@ def main() -> int:
     max_content_chars = int(os.getenv("MAX_CONTENT_CHARS", "20000"))
     raw_content = read_target_content(os.getenv("TARGET_CONTENT_FILE"))
     content_text = filter_excluded_content(raw_content, input_exclusions)
+    print("filtered content_text before analyze_with_llm mich: ", content_text)
 
     llm_result = analyze_with_llm(
         rules=active_rules,
