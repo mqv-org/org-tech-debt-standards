@@ -809,25 +809,17 @@ def main() -> int:
         for idx, batch_text in enumerate(batches, start=1):
             if idx > 1 and batch_sleep_seconds > 0:
                 time.sleep(batch_sleep_seconds)
-
-            llm_result = analyze_with_llm(
-                rules=active_rules,
-                repo_context=cfg["repo_context"],
-                context_text=batch_text,
-                repo_name=repo_name,
-                branch_name=target_branch,
-                is_audit=is_audit,
-                max_content_chars=max_content_chars,
-                skip_if_exceeds=(is_pr_event and skip_if_exceeds_pr),
-            )
-            batch_findings = llm_result["findings"]
-            all_raw_findings.extend(batch_findings)
+                
+            print("init:mich")    
+            print("batch_text length ", idx, " = ", len(batch_text))
+            print("end:mich")
+            
             batch_stats.append({
                 "batch_index": idx,
-                "minimized_chars": llm_result["minimized_chars"],
-                "llm_skipped": llm_result["llm_skipped"],
-                "llm_skip_reason": llm_result["llm_skip_reason"],
-                "findings_count": len(batch_findings),
+                "minimized_chars": 0,
+                "llm_skipped": True,
+                "llm_skip_reason": "testeando el batch pe",
+                "findings_count": 0,
             })
 
     filtered_findings = [
