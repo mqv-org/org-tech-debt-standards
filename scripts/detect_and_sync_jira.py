@@ -471,6 +471,11 @@ def analyze_with_llm(
     minimized_context = minimize_context_for_llm(context_text, is_audit=is_audit)
     minimized_chars = len(minimized_context)
 
+    print("init:mich")
+    print("original chars len = ", len(context_text))
+    print("minimized_chars len = ", minimized_chars)
+    print("end:mich")
+    
     if not minimized_context.strip():
         return {
             "findings": [],
