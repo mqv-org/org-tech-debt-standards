@@ -665,6 +665,11 @@ def main() -> int:
         })
     
     report = {
+        "llm_skipped": llm_result["llm_skipped"],
+        "llm_skip_reason": llm_result["llm_skip_reason"],
+        "max_content_chars": max_content_chars,
+        "filtered_content_chars": len(content_text),
+        "minimized_content_chars": llm_result["minimized_chars"],
         "repository": repo_name,
         "branch": target_branch,
         "event": event_name,
@@ -676,11 +681,6 @@ def main() -> int:
         "findings": enriched_findings,
         "active_rules": active_rules,
         "repo_context": cfg["repo_context"],
-        "max_content_chars": max_content_chars,
-        "filtered_content_chars": len(content_text),
-        "minimized_content_chars": llm_result["minimized_chars"],
-        "llm_skipped": llm_result["llm_skipped"],
-        "llm_skip_reason": llm_result["llm_skip_reason"],
     }
 
     Path(output_report_path).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
