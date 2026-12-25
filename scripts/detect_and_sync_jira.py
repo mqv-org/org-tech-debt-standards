@@ -271,6 +271,9 @@ def analyze_with_llm(
 
     if max_content_chars is not None and minimized_chars > max_content_chars:
         reason = f"exceeded_max_content_chars ({minimized_chars} > {max_content_chars})"
+        print("----------- init:mich -----------")
+        print("minimized_context : ", minimized_context)
+        print("----------- end:mich -----------")
         print(f"LLM omitido: {reason}.")
         return {
             "findings": [],
@@ -338,14 +341,14 @@ def analyze_with_llm(
         ],
     }
 
-    print("----------- init: before request mich -----------")
+    print("----------- init:mich -----------")
     print("context_text = changes_or_code len mich sin minimizar = ", len(context_text))
     print("context_text = changes_or_code len mich = ", minimized_chars)
     print("user_payload mich = ", json.dumps(user_payload, indent=2, ensure_ascii=False))
     print("payload.messages[0] mich = ", json.dumps(payload["messages"][0], indent=2, ensure_ascii=False))
     print("payload.messages[1] mich = ", json.dumps(payload["messages"][1], indent=2, ensure_ascii=False))
     print("payload messages len mich = ", len(json.dumps(payload["messages"][0], indent=2, ensure_ascii=False)) + len(json.dumps(payload["messages"][1], indent=2, ensure_ascii=False)))
-    print("----------- end: before request mich -----------")
+    print("----------- end:mich -----------")
     
     headers = {
         "Authorization": f"Bearer {api_key}",
@@ -584,7 +587,9 @@ def main() -> int:
     max_content_chars = int(os.getenv("MAX_CONTENT_CHARS", "20000"))
     raw_content = read_target_content(os.getenv("TARGET_CONTENT_FILE"))
     content_text = filter_excluded_content(raw_content, input_exclusions)
-    print("filtered content_text before analyze_with_llm mich: ", content_text)
+    print("----------- init:mich -----------")
+    print("filtered content_text before analyze_with_llm : ", content_text)
+    print("----------- end:mich -----------")
 
     llm_result = analyze_with_llm(
         rules=active_rules,
