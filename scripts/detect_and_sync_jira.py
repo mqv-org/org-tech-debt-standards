@@ -7,6 +7,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+from collections import Counter
 import requests
 import yaml
 try:
