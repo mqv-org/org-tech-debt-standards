@@ -352,7 +352,6 @@ def build_audit_batches(
     print("skipped_blocks = ", skipped_blocks)
     return batches, skipped_blocks
 
-
 def _post_groq_with_retry(
     endpoint: str,
     headers: dict[str, str],
@@ -361,12 +360,7 @@ def _post_groq_with_retry(
 ) -> dict[str, Any]:
     backoff = 20.0
     for attempt in range(1, max_retries + 1):
-        
-        try:
-            resp = requests.post(endpoint, headers=headers, json=payload, timeout=90)
-        except Exception as e:
-            print(f"Error mich : {e}")
-            
+        resp = requests.post(endpoint, headers=headers, json=payload, timeout=90)
         if resp.status_code == 429 and attempt < max_retries:
             retry_after = resp.headers.get("Retry-After")
             wait_s = float(retry_after) if retry_after and retry_after.isdigit() else backoff
@@ -374,10 +368,11 @@ def _post_groq_with_retry(
             time.sleep(wait_s)
             backoff *= 1.5
             continue
+        if resp.status_code >= 400:
+            print(f"Groq HTTP {resp.status_code} en {endpoint}: {resp.text[:1000]}")
         resp.raise_for_status()
         return resp.json()
     raise RuntimeError("No se obtuvo respuesta válida de Groq tras reintentos.")
-
 
 def analyze_with_llm(
     rules: list[dict[str, Any]],
