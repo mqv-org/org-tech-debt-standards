@@ -473,14 +473,15 @@ def analyze_with_llm(
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
-
-    print("----------- init:mich -----------")
-    print("payload messages final len mich = ", len(json.dumps(payload["messages"][0], ensure_ascii=False)) + len(json.dumps(payload["messages"][1], ensure_ascii=False)))
-    print("----------- end:mich -----------")
-
+    
     estimated_tokens = estimate_tokens(payload["messages"])
     max_input_tokens_raw = os.getenv("LLM_MAX_INPUT_TOKENS", "").strip()
     max_input_tokens = int(max_input_tokens_raw) if max_input_tokens_raw.isdigit() else None
+    
+    print("----------- init:mich -----------")
+    print("payload messages final char len mich = ", len(json.dumps(payload["messages"][0], ensure_ascii=False)) + len(json.dumps(payload["messages"][1], ensure_ascii=False)))
+    print("estimated_tokens = ", estimated_tokens)
+    print("----------- end:mich -----------")
     
     if max_input_tokens is not None and estimated_tokens > max_input_tokens:
         reason = f"exceeded_llm_max_input_tokens ({estimated_tokens} > {max_input_tokens})"
