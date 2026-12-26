@@ -791,6 +791,9 @@ def main() -> int:
             category=None if is_pr_event else str(f.get("category") or ""),
         )
     ]
+    
+    print("findings : all_raw_findings mich = ", all_raw_findings);
+    print("findings : filtered_findings mich = ", filtered_findings);
 
     deduped_findings: list[dict[str, Any]] = []
     seen_fps: set[str] = set()
@@ -800,9 +803,13 @@ def main() -> int:
             continue
         seen_fps.add(fp)
         deduped_findings.append(f)
+        
+    print("findings : deduped_findings mich = ", deduped_findings);    
 
     max_cap = cfg["max_findings_per_pr"] if is_pr_event else cfg["max_findings_per_audit_batch"]
     capped_findings = deduped_findings[:max_cap]
+    
+    print("findings : capped_findings mich = ", capped_findings); 
 
     create_ticket, reason = should_create_jira_ticket(
         event_name=event_name,
