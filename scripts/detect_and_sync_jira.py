@@ -334,7 +334,6 @@ def build_audit_batches(
                 "chars": unit_len,
                 "reason": f"unit_exceeds_max_content_chars ({unit_len} > {max_chars})",
             })
-            print(f"unit_exceeds_max_content_chars ({unit_len} > {max_chars})")
             continue
 
         sep = 2 if current_texts else 0
@@ -348,7 +347,7 @@ def build_audit_batches(
 
     if current_texts:
         batches.append("\n\n".join(current_texts))
-
+    print("skipped_blocks = ", skipped_blocks)
     return batches, skipped_blocks
 
 
