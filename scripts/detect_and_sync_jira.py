@@ -929,6 +929,7 @@ def main() -> int:
         "audit_category": audit_category or "all",
         "policy_decision": {"create_ticket": create_ticket, "reason": reason},
         "max_content_chars": max_content_chars,
+        "max_input_tokens":max_input_tokens,
         "filtered_content_chars length (no minimize) ": len(content_text),
         "batch_summary": {
             "batches_executed": len(batches),
