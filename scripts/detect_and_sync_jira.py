@@ -7,14 +7,16 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
-
 import requests
 import yaml
-
 try:
     from context_minimizer import minimize_context_for_llm
 except ImportError:
     from scripts.context_minimizer import minimize_context_for_llm
+try:
+    from token_calculator import estimate_tokens
+except ImportError:
+    from scripts.token_calculator import estimate_tokens
 
 ALLOWED_DEFAULT_CATEGORIES = {
     "design_and_soft_code",
@@ -387,6 +389,7 @@ def analyze_with_llm(
     max_content_chars: int | None = None,
     skip_if_exceeds: bool = False,
 ) -> dict[str, Any]:
+    
     minimized_context = minimize_context_for_llm(context_text, is_audit=is_audit)
     minimized_chars = len(minimized_context)
 
@@ -480,6 +483,21 @@ def analyze_with_llm(
     print("payload messages final len mich = ", len(json.dumps(payload["messages"][0], ensure_ascii=False)) + len(json.dumps(payload["messages"][1], ensure_ascii=False)))
     print("----------- end:mich -----------")
 
+    estimated_tokens = estimate_groq_tokens(payload["messages"])
+    max_input_tokens_raw = os.getenv("LLM_MAX_INPUT_TOKENS", "").strip()
+    max_input_tokens = int(max_input_tokens_raw) if max_input_tokens_raw.isdigit() else None
+    
+    if max_input_tokens is not None and estimated_tokens > max_input_tokens:
+        reason = f"exceeded_llm_max_input_tokens ({estimated_tokens} > {max_input_tokens})"
+        print(f"LLM omitido: {reason}.")
+        return {
+            "findings": [],
+            "llm_skipped": True,
+            "llm_skip_reason": reason,
+            "minimized_chars": minimized_chars,
+            "estimated_tokens": estimated_tokens,
+        }
+
     data = _post_groq_with_retry(endpoint, headers, payload)
     raw_content = data["choices"][0]["message"]["content"]
     parsed = json.loads(raw_content)
@@ -503,6 +521,7 @@ def analyze_with_llm(
         "llm_skipped": False,
         "llm_skip_reason": "",
         "minimized_chars": minimized_chars,
+        "estimated_tokens": estimated_tokens,
     }
 
 
@@ -729,6 +748,7 @@ def main() -> int:
         batch_stats.append({
             "batch_index": 0,
             "minimized_chars": 0,
+            "estimated_tokens": 0,
             "llm_skipped": True,
             "llm_skip_reason": "empty_content_after_exclusions",
             "findings_count": 0,
@@ -758,10 +778,14 @@ def main() -> int:
             batch_stats.append({
                 "batch_index": idx,
                 "minimized_chars": llm_result["minimized_chars"],
+                "estimated_tokens": llm_result.get("estimated_tokens", 0),
                 "llm_skipped": llm_result["llm_skipped"],
                 "llm_skip_reason": llm_result["llm_skip_reason"],
                 "findings_count": len(batch_findings),
             })
+            
+    estimated_tokens_total = sum(int(b.get("estimated_tokens") or 0) for b in batch_stats)
+    skipped_batches_count = sum(1 for b in batch_stats if b.get("llm_skipped"))
 
     filtered_findings = [
         f for f in all_raw_findings
@@ -839,7 +863,7 @@ def main() -> int:
             "jira_action": jira_action,
             "jira_key": jira_key,
         })
-
+    
     report = {
         "repository": repo_name,
         "branch": target_branch,
@@ -850,7 +874,9 @@ def main() -> int:
         "filtered_content_chars length (no minimize) ": len(content_text),
         "batch_summary": {
             "batches_executed": len(batches),
+            "skipped_batches_count": skipped_batches_count,
             "deferred_batches_count": deferred_batches_count,
+            "estimated_tokens_total": estimated_tokens_total,
             "skipped_oversized_units": skipped_blocks,
             "batches": batch_stats,
         },
