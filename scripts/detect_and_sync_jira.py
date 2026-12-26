@@ -476,7 +476,11 @@ def analyze_with_llm(
         "Content-Type": "application/json",
     }
 
-    data = _post_groq_with_retry(endpoint, headers, payload)
+    print("----------- init:mich -----------")
+    print("payload messages final len mich = ", len(json.dumps(payload["messages"][0], indent=2, ensure_ascii=False)) + len(json.dumps(payload["messages"][1], indent=2, ensure_ascii=False)))
+    print("----------- end:mich -----------")
+
+    # data = _post_groq_with_retry(endpoint, headers, payload)
     raw_content = data["choices"][0]["message"]["content"]
     parsed = json.loads(raw_content)
     findings = parsed.get("findings") or []
@@ -739,12 +743,24 @@ def main() -> int:
             print(batch_text)
             print("end:mich")
 
+            llm_result = analyze_with_llm(
+                rules=active_rules,
+                repo_context=cfg["repo_context"],
+                context_text=batch_text,
+                repo_name=repo_name,
+                branch_name=target_branch,
+                is_audit=is_audit,
+                max_content_chars=max_content_chars,
+                skip_if_exceeds=(is_pr_event and skip_if_exceeds_pr),
+            )
+            batch_findings = llm_result["findings"]
+            all_raw_findings.extend(batch_findings)
             batch_stats.append({
                 "batch_index": idx,
-                "minimized_chars": 0,
-                "llm_skipped": True,
-                "llm_skip_reason": "reason",
-                "findings_count": 0,
+                "minimized_chars": llm_result["minimized_chars"],
+                "llm_skipped": llm_result["llm_skipped"],
+                "llm_skip_reason": llm_result["llm_skip_reason"],
+                "findings_count": len(batch_findings),
             })
 
     filtered_findings = [
