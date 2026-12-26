@@ -383,6 +383,7 @@ def analyze_with_llm(
     branch_name: str,
     is_audit: bool = False,
     max_content_chars: int | None = None,
+    max_input_tokens: int | None = None,
     skip_if_exceeds: bool = False,
 ) -> dict[str, Any]:
     
@@ -476,8 +477,6 @@ def analyze_with_llm(
     }
     
     estimated_tokens = estimate_tokens(payload["messages"])
-    max_input_tokens_raw = os.getenv("LLM_MAX_INPUT_TOKENS", "").strip()
-    max_input_tokens = int(max_input_tokens_raw) if max_input_tokens_raw.isdigit() else None
     
     print("----------- init:mich -----------")
     print("payload messages final char len mich = ", len(json.dumps(payload["messages"][0], ensure_ascii=False)) + len(json.dumps(payload["messages"][1], ensure_ascii=False)))
@@ -782,6 +781,7 @@ def main() -> int:
         input_exclusions = list(dict.fromkeys(cfg["global_exclusions"] + common_category_exclusions))
 
     max_content_chars = int(os.getenv("MAX_CONTENT_CHARS", "20000"))
+    max_input_tokens = int(os.getenv("LLM_MAX_INPUT_TOKENS", "5000"))
     batch_sleep_seconds = float(os.getenv("LLM_BATCH_SLEEP_SECONDS", "61"))
     max_audit_batches = int(os.getenv("LLM_BATCH_MAX_AUDIT", "0"))
     skip_if_exceeds_pr = os.getenv("SKIP_LLM_IF_EXCEEDS_PR", "true").lower() == "true"
@@ -835,6 +835,7 @@ def main() -> int:
                 branch_name=target_branch,
                 is_audit=is_audit,
                 max_content_chars=max_content_chars,
+                max_input_tokens=max_input_tokens,
                 skip_if_exceeds=(is_pr_event and skip_if_exceeds_pr),
             )
             batch_findings = llm_result["findings"]
