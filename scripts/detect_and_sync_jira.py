@@ -467,7 +467,7 @@ def analyze_with_llm(
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": json.dumps(user_payload, separators=(',', ':'), ensure_ascii=False)},
+            {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)}, 
         ],
     }
 
