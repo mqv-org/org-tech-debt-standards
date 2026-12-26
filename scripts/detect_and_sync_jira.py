@@ -850,34 +850,18 @@ def main() -> int:
     estimated_tokens_total = sum(int(b.get("estimated_tokens") or 0) for b in batch_stats)
     skipped_batches_count = sum(1 for b in batch_stats if b.get("llm_skipped"))
 
-    filtered_findings = [
-        f for f in all_raw_findings
-        if not is_excluded_path(
-            str(f.get("file_path") or ""),
-            cfg["global_exclusions"],
-            category_exclusions=None if is_pr_event else category_exclusions,
-            category=None if is_pr_event else str(f.get("category") or ""),
-        )
-    ]
-    
-    print("findings : all_raw_findings mich = ", all_raw_findings);
-    print("findings : filtered_findings mich = ", filtered_findings);
-
-    deduped_findings: list[dict[str, Any]] = []
-    seen_fps: set[str] = set()
-    for f in filtered_findings:
-        fp = compute_fingerprint(repo_name, f)
-        if fp in seen_fps:
-            continue
-        seen_fps.add(fp)
-        deduped_findings.append(f)
-        
-    print("findings : deduped_findings mich = ", deduped_findings);    
-
     max_cap = cfg["max_findings_per_pr"] if is_pr_event else cfg["max_findings_per_audit_batch"]
-    capped_findings = deduped_findings[:max_cap]
+    capped_findings, discarded_findings = filter_and_cap_findings(
+        raw_findings=all_raw_findings,
+        repo_name=repo_name,
+        global_exclusions=cfg["global_exclusions"],
+        category_exclusions=category_exclusions,
+        is_pr_event=is_pr_event,
+        max_cap=max_cap,
+    )
     
-    print("findings : capped_findings mich = ", capped_findings); 
+    print("findings : capped_findings mich = ", capped_findings);
+    print("findings : discarded_findings mich = ", discarded_findings); 
 
     create_ticket, reason = should_create_jira_ticket(
         event_name=event_name,
@@ -934,6 +918,8 @@ def main() -> int:
             "jira_key": jira_key,
         })
     
+    discarded_by_stage = dict(Counter(d["stage"] for d in discarded_findings))
+    
     report = {
         "repository": repo_name,
         "branch": target_branch,
@@ -951,9 +937,12 @@ def main() -> int:
             "batches": batch_stats,
         },
         "total_raw_findings": len(all_raw_findings),
+        "total_discarded_findings": len(discarded_findings),
+        "discarded_by_stage": discarded_by_stage,
         "total_findings": len(enriched_findings),
         "created_jira_tickets": created_keys,
         "findings": enriched_findings,
+        "discarded_findings": discarded_findings,
         "active_rules": active_rules,
         "repo_context": cfg["repo_context"],
     }
@@ -961,7 +950,6 @@ def main() -> int:
     Path(output_report_path).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(report, indent=2, ensure_ascii=False))
     return 0
-
 
 if __name__ == "__main__":
     try:
