@@ -532,6 +532,74 @@ def compute_fingerprint(repo_name: str, finding: dict[str, Any]) -> str:
     ])
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
+def filter_and_cap_findings(
+    raw_findings: list[dict[str, Any]],
+    repo_name: str,
+    global_exclusions: list[str],
+    category_exclusions: dict[str, list[str]] | None,
+    is_pr_event: bool,
+    max_cap: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    discarded: list[dict[str, Any]] = []
+    cat_ex_map = None if is_pr_event else category_exclusions
+
+    # 1. Exclusiones de ruta (globales y por categoría en audit)
+    filtered: list[dict[str, Any]] = []
+    for finding in raw_findings:
+        file_path = str(finding.get("file_path") or "")
+        category = str(finding.get("category") or "")
+        cat_arg = None if is_pr_event else category
+
+        if is_excluded_path(
+            file_path,
+            global_exclusions,
+            category_exclusions=cat_ex_map,
+            category=cat_arg,
+        ):
+            scope = "global_exclusions"
+            if cat_arg and is_excluded_path(
+                file_path,
+                [],
+                category_exclusions=category_exclusions,
+                category=cat_arg,
+            ):
+                scope = f"category_exclusions.{cat_arg}"
+            discarded.append({
+                "stage": "path_exclusion",
+                "reason": f"excluded_by_{scope}",
+                "fingerprint": compute_fingerprint(repo_name, finding),
+                "finding": finding,
+            })
+            continue
+        filtered.append(finding)
+
+    # 2. Deduplicación por fingerprint
+    deduped: list[dict[str, Any]] = []
+    seen_fps: dict[str, int] = {}
+    for finding in filtered:
+        fp = compute_fingerprint(repo_name, finding)
+        if fp in seen_fps:
+            discarded.append({
+                "stage": "deduplication",
+                "reason": f"duplicate_fingerprint (first_seen_index={seen_fps[fp]})",
+                "fingerprint": fp,
+                "finding": finding,
+            })
+            continue
+        seen_fps[fp] = len(deduped)
+        deduped.append(finding)
+
+    # 3. Tope máximo por PR o lote de auditoría
+    capped = deduped[:max_cap]
+    for finding in deduped[max_cap:]:
+        discarded.append({
+            "stage": "cap_limit",
+            "reason": f"exceeded_max_findings_cap ({max_cap})",
+            "fingerprint": compute_fingerprint(repo_name, finding),
+            "finding": finding,
+        })
+
+    return capped, discarded
 
 def should_create_jira_ticket(
     event_name: str,
@@ -666,7 +734,6 @@ def create_jira_ticket(
     resp = requests.post(url, auth=(email, api_token), json=payload, timeout=30)
     resp.raise_for_status()
     return resp.json().get("key", "")
-
 
 def main() -> int:
     org_rules_data = load_yaml_file(os.getenv("ORG_RULES_FILE"), required=True) or {}
