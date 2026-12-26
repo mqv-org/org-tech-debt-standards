@@ -91,6 +91,7 @@ jobs:
           MAX_CONTENT_CHARS: ${{ vars.MAX_CONTENT_CHARS_AUDIT || vars.MAX_CONTENT_CHARS || '20000' }}
           LLM_BATCH_MAX_AUDIT: ${{ vars.LLM_BATCH_MAX_AUDIT || '0' }}
           LLM_BATCH_SLEEP_SECONDS: ${{ vars.LLM_BATCH_SLEEP_SECONDS || '15' }}
+          LLM_MAX_INPUT_TOKENS: ${{ vars.LLM_MAX_INPUT_TOKENS || '5500' }}
 
           ORG_RULES_FILE: ${{ inputs.org_rules_path }}
           REPO_RULES_FILE: ${{ inputs.repo_rules_path }}
