@@ -483,7 +483,7 @@ def analyze_with_llm(
     print("payload messages final len mich = ", len(json.dumps(payload["messages"][0], ensure_ascii=False)) + len(json.dumps(payload["messages"][1], ensure_ascii=False)))
     print("----------- end:mich -----------")
 
-    estimated_tokens = estimate_groq_tokens(payload["messages"])
+    estimated_tokens = estimate_tokens(payload["messages"])
     max_input_tokens_raw = os.getenv("LLM_MAX_INPUT_TOKENS", "").strip()
     max_input_tokens = int(max_input_tokens_raw) if max_input_tokens_raw.isdigit() else None
     
