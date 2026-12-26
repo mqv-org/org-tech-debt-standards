@@ -1,28 +1,26 @@
 import re
 
-def _extract_diff_path(header: str) -> str:
-    match = re.match(
-        r'^diff --git\s+(?:"?[a-zA-Z]/(.+?)"?)\s+(?:"?[a-zA-Z]/(.+?)"?)$',
-        header.strip(),
-    )
-    if match:
-        a_path = match.group(1).strip()
-        b_path = match.group(2).strip()
-        return b_path if b_path != "/dev/null" else a_path
-
-    b_idx = header.rfind(" b/")
-    if b_idx != -1:
-        return header[b_idx + 3 :].strip().strip('"')
-    return ""
+TS_JS_EXTS = {"ts", "tsx", "js", "jsx", "mts", "cts"}
+JAVA_LIKE_EXTS = {"java", "kt", "kts"}
 
 
-def _compact_imports(code: str) -> str:
+def _compact_imports(code: str, ext: str) -> str:
+    if ext in TS_JS_EXTS:
+        code = re.sub(
+            r"import\s*\{([^}]+)\}\s*from\s*(['\"][^'\"]+['\"])\s*;?",
+            lambda m: f"import {{{','.join(x.strip() for x in m.group(1).split(',') if x.strip())}}} from {m.group(2)};",
+            code,
+        )
+
     def replace_block(match: re.Match[str]) -> str:
-        lines = [line.strip() for line in match.group(0).strip().splitlines() if line.strip()]
+        lines = [l.strip() for l in match.group(0).strip().splitlines() if l.strip()]
         if len(lines) <= 2:
             return "\n".join(lines) + "\n"
-        items = [re.sub(r"^import\s+(?:static\s+)?|;$", "", line) for line in lines]
-        return f"imports({len(items)}): {','.join(items)}\n"
+        items = [
+            re.sub(r"^import\s+(?:static\s+|type\s+)?|[\s;]+$", "", l)
+            for l in lines
+        ]
+        return f"imports({len(items)}): {' | '.join(items)}\n"
 
     return re.sub(
         r"(?:^[ \t]*import\s+[^\n]+\n){3,}",
@@ -32,42 +30,67 @@ def _compact_imports(code: str) -> str:
     )
 
 
+def _collapse_trivial_accessors(code: str) -> str:
+    code = re.sub(
+        r"(?:public|private|protected)?\s*[\w<>\[\]]+\s+get[A-Z]\w*\(\)\s*\{\s*return\s+(?:this\.)?\w+;\s*\}",
+        "",
+        code,
+    )
+    code = re.sub(
+        r"(?:public|private|protected)?\s*void\s+set[A-Z]\w*\([\w<>\[\]]+\s+(\w+)\)\s*\{\s*this\.\w+\s*=\s*\1;\s*\}",
+        "",
+        code,
+    )
+    return code
+
+
+def _tighten_syntax(code: str) -> str:
+    code = re.sub(r"\s*([{}()\[\];,:])\s*", r"\1", code)
+    code = re.sub(r"\s*(=|==|===|!=|!==|<=|>=|\+=|-=|\*=|/=|&&|\|\||\?\?|->|=>)\s*", r"\1", code)
+    code = re.sub(r"\b(if|for|while|switch|catch|return|throw|new|await|typeof|instanceof)\(", r"\1 (", code)
+    return code
+
+
 def _minify_source_block(code: str, filename: str) -> str:
     if not code.strip():
         return ""
 
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    if ext in {"yml", "yaml", "md", "txt", "properties", "toml", "ini"}:
-        return re.sub(r"\n{2,}", "\n", code).strip()
+    if ext in {"yml", "yaml", "md", "txt", "properties", "toml", "ini", "json", "xml"}:
+        lines = [re.sub(r"^[ \t]+", " ", l.rstrip()) for l in code.splitlines() if l.strip()]
+        return "\n".join(lines).strip()
 
-    is_python = ext == "py" or (not ext and re.search(r"^\s*def\s+\w+\s*\(", code, re.MULTILINE))
+    protected: list[str] = []
 
-    strings: list[str] = []
+    def save_protected(match: re.Match[str]) -> str:
+        val = match.group(0)
+        # Compacta espacios sobrantes al final de línea dentro de bloques multilínea o comentarios
+        if val.startswith(('"""', "`", "/*")):
+            val = re.sub(r"[ \t]+\n", "\n", val)
+        protected.append(val)
+        return f"__PROT_{len(protected) - 1}__"
 
-    def save_string(match: re.Match[str]) -> str:
-        strings.append(match.group(0))
-        return f"__STR_{len(strings) - 1}__"
-
+    # Protege strings, template literals, comentarios de bloque y comentarios de línea en una sola pasada
     code = re.sub(
-        r'("""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\')',
-        save_string,
+        r'("""[\s\S]*?"""|`(?:\\.|[^`\\])*`|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*)',
+        save_protected,
         code,
     )
 
-    if is_python:
-        code = re.sub(r"#.*", "", code)
-        lines = [line.rstrip() for line in code.splitlines() if line.strip()]
-        code = "\n".join(lines)
-    else:
-        code = re.sub(r"/\*[\s\S]*?\*/", "", code)
-        code = re.sub(r"//.*", "", code)
-        code = _compact_imports(code)
-        lines = [line.strip() for line in code.splitlines() if line.strip()]
-        code = "\n".join(lines)
-        code = re.sub(r"[ \t]+", " ", code)
+    if ext in JAVA_LIKE_EXTS or not ext:
+        code = re.sub(r"^\s*package\s+[\w.]+;\s*$", "", code, flags=re.MULTILINE)
+        code = re.sub(r"@Override\b\s*", "", code)
 
-    for i, s in enumerate(strings):
-        code = code.replace(f"__STR_{i}__", s)
+    code = _compact_imports(code, ext)
+
+    lines = [l.strip() for l in code.splitlines() if l.strip()]
+    code = "\n".join(lines)
+    code = re.sub(r"[ \t]+", " ", code)
+    code = _tighten_syntax(code)
+    code = _collapse_trivial_accessors(code)
+
+    for i, item in enumerate(protected):
+        code = code.replace(f"__PROT_{i}__", item)
 
     return code.strip()
 
