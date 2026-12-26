@@ -480,7 +480,7 @@ def analyze_with_llm(
     print("payload messages final len mich = ", len(json.dumps(payload["messages"][0], indent=2, ensure_ascii=False)) + len(json.dumps(payload["messages"][1], indent=2, ensure_ascii=False)))
     print("----------- end:mich -----------")
 
-    # data = _post_groq_with_retry(endpoint, headers, payload)
+    data = _post_groq_with_retry(endpoint, headers, payload)
     raw_content = data["choices"][0]["message"]["content"]
     parsed = json.loads(raw_content)
     findings = parsed.get("findings") or []
