@@ -467,7 +467,7 @@ def analyze_with_llm(
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
+            {"role": "user", "content": json.dumps(user_payload, separators=(',', ':'), ensure_ascii=False)},
         ],
     }
 
@@ -477,7 +477,7 @@ def analyze_with_llm(
     }
 
     print("----------- init:mich -----------")
-    print("payload messages final len mich = ", len(json.dumps(payload["messages"][0], indent=2, ensure_ascii=False)) + len(json.dumps(payload["messages"][1], indent=2, ensure_ascii=False)))
+    print("payload messages final len mich = ", len(json.dumps(payload["messages"][0], ensure_ascii=False)) + len(json.dumps(payload["messages"][1], ensure_ascii=False)))
     print("----------- end:mich -----------")
 
     data = _post_groq_with_retry(endpoint, headers, payload)
