@@ -445,7 +445,6 @@ def analyze_with_llm(
     max_input_tokens: int | None = None,
     skip_if_exceeds: bool = False,
 ) -> dict[str, Any]:
-    
     minimized_context = minimize_context_for_llm(context_text, is_audit=is_audit)
     minimized_chars = len(minimized_context)
 
@@ -453,7 +452,7 @@ def analyze_with_llm(
     print("original chars len = ", len(context_text))
     print("minimized_chars len = ", minimized_chars)
     print("end:mich")
-    
+
     if not minimized_context.strip():
         return {
             "findings": [],
@@ -475,9 +474,17 @@ def analyze_with_llm(
     if not api_key:
         raise RuntimeError("Falta LLM_API_KEY en el entorno.")
 
-    base_url = os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
+    base_url = os.getenv("LLM_BASE_URL", "https://openrouter.ai").rstrip("/")
     model = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
     endpoint = f"{base_url}/chat/completions"
+
+    # Lista blanca de proveedores permitidos (configurable vía env o valores por defecto)
+    default_providers = "DeepInfra,NEAR AI,CoreWeave,Crusoe,Google Vertex"
+    allowed_providers = [
+        p.strip()
+        for p in os.getenv("OPENROUTER_ALLOWED_PROVIDERS", default_providers).split(",")
+        if p.strip()
+    ]
 
     llm_rules = (
         [
@@ -524,24 +531,37 @@ def analyze_with_llm(
         "model": model,
         "temperature": 0.1,
         "response_format": {"type": "json_object"},
+        "provider": {
+            "only": allowed_providers,
+            "sort": "price",
+            "allow_fallbacks": True,
+            "zdr": True,
+            "data_collection": "deny",
+        },
         "messages": [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)}, 
+            {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
         ],
     }
 
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
+        "HTTP-Referer": os.getenv("OPENROUTER_SITE_URL", "https://github.com"),
+        "X-Title": os.getenv("OPENROUTER_APP_NAME", "TechDebtDetector"),
     }
-    
+
     estimated_tokens = estimate_tokens(payload["messages"])
-    
+
     print("----------- init:mich -----------")
-    print("payload messages final char len mich = ", len(json.dumps(payload["messages"][0], ensure_ascii=False)) + len(json.dumps(payload["messages"][1], ensure_ascii=False)))
+    print(
+        "payload messages final char len mich = ",
+        len(json.dumps(payload["messages"][0], ensure_ascii=False))
+        + len(json.dumps(payload["messages"][1], ensure_ascii=False)),
+    )
     print("estimated_tokens = ", estimated_tokens)
     print("----------- end:mich -----------")
-    
+
     if max_input_tokens is not None and estimated_tokens > max_input_tokens:
         reason = f"exceeded_llm_max_input_tokens ({estimated_tokens} > {max_input_tokens})"
         print(f"LLM omitido: {reason}.")
@@ -553,7 +573,7 @@ def analyze_with_llm(
             "estimated_tokens": estimated_tokens,
         }
 
-    data = _post_groq_with_retry(endpoint, headers, payload)
+    data = _post_openrouter_with_retry(endpoint, headers, payload)
     raw_content = data["choices"][0]["message"]["content"]
     parsed = json.loads(raw_content)
     findings = parsed.get("findings") or []
@@ -578,7 +598,6 @@ def analyze_with_llm(
         "minimized_chars": minimized_chars,
         "estimated_tokens": estimated_tokens,
     }
-
 
 def compute_fingerprint(repo_name: str, finding: dict[str, Any]) -> str:
     raw = "|".join([
