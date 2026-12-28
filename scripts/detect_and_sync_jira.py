@@ -10,6 +10,8 @@ from typing import Any
 from collections import Counter
 import requests
 import yaml
+import copy
+
 try:
     from context_minimizer import minimize_context_for_llm
 except ImportError:
@@ -359,21 +361,61 @@ def _post_groq_with_retry(
     payload: dict[str, Any],
     max_retries: int = 3,
 ) -> dict[str, Any]:
-    backoff = 20.0
-    for attempt in range(1, max_retries + 1):
-        resp = requests.post(endpoint, headers=headers, json=payload, timeout=90)
-        if resp.status_code == 429 and attempt < max_retries:
-            retry_after = resp.headers.get("Retry-After")
-            wait_s = float(retry_after) if retry_after and retry_after.isdigit() else backoff
-            print(f"Groq 429 (TPM/RPM): reintentando en {wait_s}s (intento {attempt}/{max_retries}).")
-            time.sleep(wait_s)
-            backoff *= 1.5
-            continue
-        if resp.status_code >= 400:
-            print(f"Groq HTTP {resp.status_code} en {endpoint}: {resp.text[:1000]}")
-        resp.raise_for_status()
-        return resp.json()
-    raise RuntimeError("No se obtuvo respuesta válida de Groq tras reintentos.")
+  backoff = 20.0
+  # Copiamos el payload para no mutar el diccionario original del usuario
+  current_payload = copy.deepcopy(payload)
+
+  for attempt in range(1, max_retries + 1):
+    resp = requests.post(
+        endpoint, headers=headers, json=current_payload, timeout=90
+    )
+
+    # 1. Manejo de Rate Limit (HTTP 429)
+    if resp.status_code == 429 and attempt < max_retries:
+      retry_after = resp.headers.get("Retry-After")
+      wait_s = (
+          float(retry_after)
+          if retry_after and retry_after.replace(".", "", 1).isdigit()
+          else backoff
+      )
+      print(
+          f"Groq 429 (TPM/RPM): reintentando en {wait_s}s (intento"
+          f" {attempt}/{max_retries})."
+      )
+      time.sleep(wait_s)
+      backoff *= 1.5
+      continue
+
+    # 2. Manejo específico de HTTP 400 por fallo de validación JSON
+    if resp.status_code == 400 and attempt < max_retries:
+      try:
+        error_data = resp.json().get("error", {})
+        error_code = error_data.get("code")
+      except ValueError:
+        error_code = None
+
+      if error_code == "json_validate_failed":
+        # Aumentamos ligeramente la temperatura en cada reintento para evitar el mismo bucle
+        base_temp = float(current_payload.get("temperature", 0.0))
+        new_temp = min(round(base_temp + 0.15, 2), 1.0)
+        current_payload["temperature"] = new_temp
+
+        print(
+            "Groq 400 (json_validate_failed): reintentando en 2s con"
+            f" temperature={new_temp} (intento {attempt}/{max_retries})."
+        )
+        time.sleep(2.0)
+        continue
+
+    # 3. Registro de otros errores HTTP >= 400 (401, 413, otros 400, 500, etc.)
+    if resp.status_code >= 400:
+      print(f"Groq HTTP {resp.status_code} en {endpoint}: {resp.text[:1000]}")
+
+    resp.raise_for_status()
+    return resp.json()
+
+  raise RuntimeError("No se obtuvo respuesta válida de Groq tras reintentos.")
+
 
 def analyze_with_llm(
     rules: list[dict[str, Any]],
