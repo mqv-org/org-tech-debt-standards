@@ -474,7 +474,7 @@ def analyze_with_llm(
     if not api_key:
         raise RuntimeError("Falta LLM_API_KEY en el entorno.")
 
-    base_url = os.getenv("LLM_BASE_URL", "https://openrouter.ai").rstrip("/")
+    base_url = os.getenv("LLM_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
     model = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
     endpoint = f"{base_url}/chat/completions"
 
